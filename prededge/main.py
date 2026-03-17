@@ -244,19 +244,40 @@ async def _run_model_cli(category: str, query: str):
 
 
 def _retrain() -> None:
-    """Re-estimate model coefficients from historical data.
+    """Re-estimate model coefficients from FRED historical data.
 
-    This is a placeholder for a full retraining pipeline.
-    In production, this would:
-    1. Pull historical FRED data
-    2. Construct binary outcome labels from past prediction market results
-    3. Fit statsmodels Probit/Logit models
-    4. Save updated coefficients
+    Pulls 10+ years of FRED data, constructs binary outcome labels from
+    actual historical outcomes (did the Fed cut? did CPI exceed threshold?),
+    fits statsmodels Probit/Logit/OLS models via MLE, runs walk-forward
+    backtests, and saves the fitted coefficients to disk.
     """
-    print("  Note: Full retraining requires historical outcome data.")
-    print("  Currently using literature-based coefficient defaults.")
-    print("  To implement custom retraining, add labeled outcome data to")
-    print("  prededge/econometrics/templates/ and update the coefficient dicts.")
+    from prededge.econometrics.training import train_all_models
+
+    print("  Pulling FRED historical data and fitting models...")
+    print("  This requires a valid FRED_API_KEY in your .env file.\n")
+
+    results = train_all_models()
+
+    for category, info in results.items():
+        print(f"  [{category}]")
+        if isinstance(info, dict) and "error" in info:
+            print(f"    Error: {info['error']}")
+        elif isinstance(info, dict):
+            for key, val in info.items():
+                if isinstance(val, dict):
+                    for k2, v2 in val.items():
+                        if isinstance(v2, float):
+                            print(f"    {k2}: {v2:.4f}")
+                        else:
+                            print(f"    {k2}: {v2}")
+                elif isinstance(val, float):
+                    print(f"    {key}: {val:.4f}")
+                else:
+                    print(f"    {key}: {val}")
+        print()
+
+    print("  Coefficients saved to prededge/econometrics/trained_coefficients/")
+    print("  Models will automatically use trained coefficients on next run.")
 
 
 if __name__ == "__main__":

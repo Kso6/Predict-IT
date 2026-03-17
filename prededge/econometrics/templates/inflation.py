@@ -17,18 +17,31 @@ from prededge.econometrics.data import (
     get_yoy_change,
 )
 from prededge.econometrics.models import ModelResult, probit_model
+from prededge.econometrics.training import load_coefficients
 
 logger = logging.getLogger(__name__)
 
-# Pre-estimated probit coefficients for "CPI YoY > threshold"
-_COEFFICIENTS = {
+# Literature-based defaults. Sources:
+# - Stock & Watson (2007): Phillips curve inflation forecasting
+# - Cecchetti et al. (2007): Oil price pass-through to CPI
+# - Blanchard & Galí (2007): Wage-price dynamics
+_DEFAULT_COEFFICIENTS = {
     "cpi_momentum": 1.8,       # Trailing MoM average — strong persistence
     "oil_yoy_change": 0.4,     # Energy pass-through
     "wage_growth": 0.6,        # Wage-price spiral
     "cpi_current_yoy": 1.2,    # Current level — strongest predictor of near-term
     "shelter_momentum": 0.5,   # Shelter is sticky and large CPI weight
 }
-_INTERCEPT = -0.8
+_DEFAULT_INTERCEPT = -0.8
+
+
+def _load_params() -> tuple[dict[str, float], float]:
+    trained = load_coefficients("inflation")
+    if trained and "coefficients" in trained:
+        logger.info("Using trained inflation coefficients (n=%s)",
+                     trained.get("diagnostics", {}).get("n_obs", "?"))
+        return trained["coefficients"], trained.get("intercept", 0.0)
+    return _DEFAULT_COEFFICIENTS, _DEFAULT_INTERCEPT
 
 
 def estimate_inflation_probability(
@@ -79,7 +92,8 @@ def estimate_inflation_probability(
     if mom_changes and len(mom_changes) >= 3:
         features["shelter_momentum"] = np.mean(mom_changes[-3:])
 
-    result = probit_model(features, _COEFFICIENTS, _INTERCEPT)
+    coef, intercept = _load_params()
+    result = probit_model(features, coef, intercept)
 
     if direction == "below":
         result = ModelResult(

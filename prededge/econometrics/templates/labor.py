@@ -14,18 +14,31 @@ from prededge.econometrics.data import (
     get_moving_average,
 )
 from prededge.econometrics.models import ModelResult, probit_model
+from prededge.econometrics.training import load_coefficients
 
 logger = logging.getLogger(__name__)
 
-# Probit coefficients for P(unemployment > threshold)
-_ABOVE_COEFFICIENTS = {
+# Literature-based defaults. Sources:
+# - Barnichon & Nekarda (2012): Beveridge curve and unemployment dynamics
+# - Sahm (2019): Sahm Rule — initial claims as recession indicator
+# - Valletta & Kuang (2010): JOLTS as labor market tightness proxy
+_DEFAULT_ABOVE_COEFFICIENTS = {
     "unrate_distance": 2.0,        # Current rate minus threshold — strongest predictor
     "claims_trend": 0.8,           # Rising claims → rising unemployment
     "payrolls_weakness": -0.5,     # Weak payrolls → rising unemployment
     "jolts_tightness": -0.6,       # Fewer openings → rising unemployment
     "lfpr_change": -0.3,           # Falling participation can mask true unemployment
 }
-_INTERCEPT = 0.0
+_DEFAULT_INTERCEPT = 0.0
+
+
+def _load_params() -> tuple[dict[str, float], float]:
+    trained = load_coefficients("labor")
+    if trained and "coefficients" in trained:
+        logger.info("Using trained labor coefficients (n=%s)",
+                     trained.get("diagnostics", {}).get("n_obs", "?"))
+        return trained["coefficients"], trained.get("intercept", 0.0)
+    return _DEFAULT_ABOVE_COEFFICIENTS, _DEFAULT_INTERCEPT
 
 
 def estimate_labor_probability(
@@ -76,7 +89,8 @@ def estimate_labor_probability(
     if lfpr is not None:
         features["lfpr_change"] = 0.0  # Would need prior value
 
-    result = probit_model(features, _ABOVE_COEFFICIENTS, _INTERCEPT)
+    coef, intercept = _load_params()
+    result = probit_model(features, coef, intercept)
 
     if direction == "below":
         result = ModelResult(

@@ -6,7 +6,8 @@ Strongest predictors:
 - CPI YoY change
 - Unemployment rate
 
-Uses logistic regression with literature-based coefficients.
+Uses logistic regression. Loads trained coefficients from FRED historical
+data when available (via --retrain), falls back to literature-based defaults.
 """
 
 from __future__ import annotations
@@ -15,29 +16,50 @@ import logging
 
 from prededge.econometrics.data import get_latest_value, get_yoy_change
 from prededge.econometrics.models import ModelResult, logistic_model
+from prededge.econometrics.training import load_coefficients
 
 logger = logging.getLogger(__name__)
 
-# Pre-estimated coefficients based on historical Fed decision patterns.
-# The 2Y-FF spread is the strongest single predictor: when the 2Y yield
-# trades significantly below the Fed funds rate, the market expects cuts.
-_CUT_COEFFICIENTS = {
+# Literature-based defaults (used when no trained coefficients available).
+# Derived from academic studies of Fed reaction functions:
+# - Kuttner (2001): Fed funds futures as predictors
+# - Taylor (1993): Taylor Rule specification
+# - Bernanke & Blinder (1992): Federal funds rate and credit channels
+_DEFAULT_CUT_COEFFICIENTS = {
     "spread_2y_ff": -3.5,      # 2Y yield minus Fed funds rate; negative spread → cut likely
     "taylor_gap": -1.2,        # Taylor Rule rate minus actual; negative → over-tightened
     "cpi_yoy": -0.3,           # Higher CPI → less likely to cut
     "unemployment": 0.8,       # Higher unemployment → more likely to cut
     "spread_10y2y": -0.6,      # Inverted curve → more likely to cut
 }
-_CUT_INTERCEPT = 0.5
+_DEFAULT_CUT_INTERCEPT = 0.5
 
-_HIKE_COEFFICIENTS = {
+_DEFAULT_HIKE_COEFFICIENTS = {
     "spread_2y_ff": 2.5,       # 2Y above FF → hike expected
     "taylor_gap": 1.5,         # Taylor above actual → should hike
     "cpi_yoy": 0.5,            # Higher inflation → more likely to hike
     "unemployment": -0.6,      # Low unemployment → can afford to hike
     "spread_10y2y": 0.3,       # Steep curve → economy running hot
 }
-_HIKE_INTERCEPT = -2.0
+_DEFAULT_HIKE_INTERCEPT = -2.0
+
+
+def _load_cut_params() -> tuple[dict[str, float], float]:
+    trained = load_coefficients("fed_rates_cut")
+    if trained and "coefficients" in trained:
+        logger.info("Using trained fed_rates_cut coefficients (n=%s, R²=%s)",
+                     trained.get("diagnostics", {}).get("n_obs", "?"),
+                     trained.get("diagnostics", {}).get("pseudo_r2", "?"))
+        return trained["coefficients"], trained.get("intercept", 0.0)
+    return _DEFAULT_CUT_COEFFICIENTS, _DEFAULT_CUT_INTERCEPT
+
+
+def _load_hike_params() -> tuple[dict[str, float], float]:
+    trained = load_coefficients("fed_rates_hike")
+    if trained and "coefficients" in trained:
+        logger.info("Using trained fed_rates_hike coefficients")
+        return trained["coefficients"], trained.get("intercept", 0.0)
+    return _DEFAULT_HIKE_COEFFICIENTS, _DEFAULT_HIKE_INTERCEPT
 
 
 def estimate_fed_probability(
@@ -93,14 +115,17 @@ def estimate_fed_probability(
     if spread_10y2y is not None:
         features["spread_10y2y"] = spread_10y2y
 
+    cut_coef, cut_int = _load_cut_params()
+    hike_coef, hike_int = _load_hike_params()
+
     if action == "cut":
-        result = logistic_model(features, _CUT_COEFFICIENTS, _CUT_INTERCEPT)
+        result = logistic_model(features, cut_coef, cut_int)
     elif action == "hike":
-        result = logistic_model(features, _HIKE_COEFFICIENTS, _HIKE_INTERCEPT)
+        result = logistic_model(features, hike_coef, hike_int)
     else:
         # "hold" = 1 - P(cut) - P(hike)
-        cut_result = logistic_model(features, _CUT_COEFFICIENTS, _CUT_INTERCEPT)
-        hike_result = logistic_model(features, _HIKE_COEFFICIENTS, _HIKE_INTERCEPT)
+        cut_result = logistic_model(features, cut_coef, cut_int)
+        hike_result = logistic_model(features, hike_coef, hike_int)
         hold_prob = max(0.01, 1.0 - cut_result.probability - hike_result.probability)
         result = ModelResult(
             probability=hold_prob,

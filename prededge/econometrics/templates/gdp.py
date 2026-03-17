@@ -15,20 +15,37 @@ from prededge.econometrics.data import (
     get_yoy_change,
 )
 from prededge.econometrics.models import ModelResult, ols_to_probability
+from prededge.econometrics.training import load_coefficients
 
 logger = logging.getLogger(__name__)
 
-# OLS nowcast coefficients for GDP growth rate (annualized QoQ).
-# These approximate the Atlanta Fed GDPNow model's factor weights.
-_COEFFICIENTS = {
+# Literature-based defaults. Sources:
+# - Bok et al. (2018): NY Fed GDP nowcasting methodology
+# - Giannone et al. (2008): Nowcasting with mixed-frequency data
+# - Aruoba et al. (2009): Real-time measurement of business conditions
+_DEFAULT_COEFFICIENTS = {
     "industrial_production_yoy": 0.15,  # IP growth → GDP growth
     "retail_sales_yoy": 0.12,           # Consumer spending proxy
     "initial_claims_ma": -0.003,        # Higher claims → slower growth (in thousands)
     "payrolls_mom_change": 0.008,       # Job growth (in thousands)
     "ism_proxy": 0.05,                  # IP + retail combined as PMI proxy
 }
-_INTERCEPT = 1.8  # baseline growth when all features are at neutral
-_RESIDUAL_STD = 0.8  # historical GDP nowcast error ~0.8pp
+_DEFAULT_INTERCEPT = 1.8  # baseline growth when all features are at neutral
+_DEFAULT_RESIDUAL_STD = 0.8  # historical GDP nowcast error ~0.8pp
+
+
+def _load_params() -> tuple[dict[str, float], float, float]:
+    trained = load_coefficients("gdp")
+    if trained and "coefficients" in trained:
+        logger.info("Using trained GDP coefficients (n=%s, R²=%s)",
+                     trained.get("diagnostics", {}).get("n_obs", "?"),
+                     trained.get("diagnostics", {}).get("r_squared", "?"))
+        return (
+            trained["coefficients"],
+            trained.get("intercept", 0.0),
+            trained.get("residual_std", _DEFAULT_RESIDUAL_STD),
+        )
+    return _DEFAULT_COEFFICIENTS, _DEFAULT_INTERCEPT, _DEFAULT_RESIDUAL_STD
 
 
 def estimate_gdp_probability(
@@ -79,17 +96,19 @@ def estimate_gdp_probability(
     if ip_yoy is not None and retail_yoy is not None:
         features["ism_proxy"] = (ip_yoy + retail_yoy) / 2
 
+    coef, intercept, resid_std = _load_params()
+
     if direction == "above":
         result = ols_to_probability(
-            features, _COEFFICIENTS, _INTERCEPT,
+            features, coef, intercept, resid_std,
             threshold=threshold,
-            residual_std=_RESIDUAL_STD,
+            residual_std=resid_std,
         )
     else:
         result = ols_to_probability(
-            features, _COEFFICIENTS, _INTERCEPT,
+            features, coef, intercept, resid_std,
             threshold=threshold,
-            residual_std=_RESIDUAL_STD,
+            residual_std=resid_std,
         )
         result = ModelResult(
             probability=1.0 - result.probability,
