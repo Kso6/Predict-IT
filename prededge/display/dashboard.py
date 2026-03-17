@@ -455,7 +455,7 @@ class PredEdgeApp(App):
                 matched = match_markets(contracts)
 
                 from prededge.market.arbitrage import scan_all_for_arbs
-                arbs = scan_all_for_arbs(matched, threshold=config.arb_threshold)
+                arbs = scan_all_for_arbs(matched)
                 all_arbs.extend(arbs)
             except Exception as e:
                 logger.warning("Scan error for '%s': %s", q, e)

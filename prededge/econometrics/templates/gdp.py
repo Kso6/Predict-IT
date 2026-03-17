@@ -13,6 +13,7 @@ from prededge.econometrics.data import (
     get_latest_value,
     get_mom_change,
     get_moving_average,
+    get_prior_value,
     get_yoy_change,
 )
 from prededge.econometrics.models import ModelResult, ols_to_probability
@@ -28,8 +29,10 @@ _DEFAULT_COEFFICIENTS = {
     "industrial_production_yoy": 0.15,  # IP growth → GDP growth
     "retail_sales_yoy": 0.12,           # Consumer spending proxy
     "initial_claims_ma": -0.003,        # Higher claims → slower growth (in thousands)
-    "payrolls_mom_change": 0.008,       # Job growth (in thousands)
-    "ism_proxy": 0.05,                  # IP + retail combined as PMI proxy
+    "payrolls_mom_change": 0.008,       # Job growth (raw difference in thousands)
+    "yield_curve_slope": 0.3,           # 10Y-2Y spread — recession predictor
+    "consumer_sentiment": 0.1,          # UMich consumer sentiment (normalized)
+    "building_permits_mom": 0.05,       # Building permits MoM change
 }
 _DEFAULT_INTERCEPT = 1.8  # baseline growth when all features are at neutral
 _DEFAULT_RESIDUAL_STD = 0.8  # historical GDP nowcast error ~0.8pp
@@ -76,7 +79,6 @@ def estimate_gdp_probability(
     ip_yoy = get_yoy_change("INDPRO")
     retail_yoy = get_yoy_change("RSXFS")
     claims_ma = get_moving_average("ICSA", window=4)
-    payrolls_latest, _ = get_latest_value("PAYEMS")
 
     features: dict[str, float] = {}
 
@@ -89,13 +91,26 @@ def estimate_gdp_probability(
     if claims_ma is not None:
         features["initial_claims_ma"] = claims_ma / 1000  # scale to thousands
 
-    payrolls_mom = get_mom_change("PAYEMS")
-    if payrolls_mom is not None:
-        features["payrolls_mom_change"] = payrolls_mom
+    # Payrolls: compute raw difference in thousands (not percent change)
+    payrolls_latest, _ = get_latest_value("PAYEMS")
+    payrolls_prior = get_prior_value("PAYEMS", lag=1)
+    if payrolls_latest is not None and payrolls_prior is not None:
+        features["payrolls_mom_change"] = payrolls_latest - payrolls_prior  # raw diff in thousands
 
-    # ISM proxy from IP + retail
-    if ip_yoy is not None and retail_yoy is not None:
-        features["ism_proxy"] = (ip_yoy + retail_yoy) / 2
+    # Yield curve slope (10Y-2Y spread) — recession predictor
+    t10y2y, _ = get_latest_value("T10Y2Y")
+    if t10y2y is not None:
+        features["yield_curve_slope"] = t10y2y
+
+    # Consumer sentiment — normalized around 70
+    umcsent, _ = get_latest_value("UMCSENT")
+    if umcsent is not None:
+        features["consumer_sentiment"] = (umcsent - 70) / 20
+
+    # Building permits — MoM change
+    permits_mom = get_mom_change("PERMIT")
+    if permits_mom is not None:
+        features["building_permits_mom"] = permits_mom
 
     coef, intercept, resid_std = _load_params()
 

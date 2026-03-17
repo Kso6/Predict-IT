@@ -34,8 +34,15 @@ class VolatilityEstimate:
 def estimate_garch_volatility(
     returns: pd.Series,
     days_to_expiry: int = 30,
+    asymmetric: bool = False,
 ) -> VolatilityEstimate:
-    """Estimate current and forecasted volatility using GARCH(1,1).
+    """Estimate current and forecasted volatility using GARCH(1,1) or EGARCH.
+
+    Args:
+        returns: Series of log returns.
+        days_to_expiry: Forecast horizon in days.
+        asymmetric: When True, use EGARCH (captures leverage effect where
+            negative returns increase vol more than positive returns).
 
     Falls back to simple historical volatility if arch package fails.
     """
@@ -45,12 +52,14 @@ def estimate_garch_volatility(
     # Scale returns to percentage for arch package
     scaled_returns = returns * 100
 
+    vol_model = "EGARCH" if asymmetric else "Garch"
+
     try:
         from arch import arch_model
 
         model = arch_model(
             scaled_returns.dropna(),
-            vol="Garch",
+            vol=vol_model,
             p=1,
             q=1,
             mean="Constant",

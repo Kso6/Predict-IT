@@ -26,13 +26,15 @@ logger = logging.getLogger(__name__)
 # - Taylor (1993): Taylor Rule specification
 # - Bernanke & Blinder (1992): Federal funds rate and credit channels
 _DEFAULT_CUT_COEFFICIENTS = {
-    "spread_2y_ff": -3.5,      # 2Y yield minus Fed funds rate; negative spread → cut likely
+    "spread_2y_ff": -2.2,      # 2Y yield minus Fed funds rate; negative spread → cut likely (Kuttner 2001)
     "taylor_gap": -1.2,        # Taylor Rule rate minus actual; negative → over-tightened
     "cpi_yoy": -0.3,           # Higher CPI → less likely to cut
     "unemployment": 0.8,       # Higher unemployment → more likely to cut
     "spread_10y2y": -0.6,      # Inverted curve → more likely to cut
+    "nfci": -0.4,              # Financial stress → cuts more likely
+    "core_pce_yoy": -0.2,      # Core PCE (Fed's preferred inflation measure)
 }
-_DEFAULT_CUT_INTERCEPT = 0.5
+_DEFAULT_CUT_INTERCEPT = -1.2
 
 _DEFAULT_HIKE_COEFFICIENTS = {
     "spread_2y_ff": 2.5,       # 2Y above FF → hike expected
@@ -40,8 +42,10 @@ _DEFAULT_HIKE_COEFFICIENTS = {
     "cpi_yoy": 0.5,            # Higher inflation → more likely to hike
     "unemployment": -0.6,      # Low unemployment → can afford to hike
     "spread_10y2y": 0.3,       # Steep curve → economy running hot
+    "nfci": 0.3,               # Loose financial conditions → hikes more likely
+    "core_pce_yoy": 0.4,       # Core PCE (Fed's preferred inflation measure)
 }
-_DEFAULT_HIKE_INTERCEPT = -2.0
+_DEFAULT_HIKE_INTERCEPT = -1.4
 
 
 def _load_cut_params() -> tuple[dict[str, float], float]:
@@ -114,7 +118,12 @@ def estimate_fed_probability(
             else:
                 r_star_val = 2.5  # absolute last resort
 
-        taylor_rate = r_star_val + cpi_yoy + 0.5 * (cpi_yoy - 2.0) + 0.5 * (4.5 - unemployment)
+        # Fetch CBO NAIRU from FRED instead of hardcoding
+        nairu, _ = get_latest_value("NROU")
+        if nairu is None:
+            nairu = 4.5  # fallback if FRED series unavailable
+
+        taylor_rate = r_star_val + cpi_yoy + 0.5 * (cpi_yoy - 2.0) + 0.5 * (nairu - unemployment)
         features["taylor_gap"] = taylor_rate - ff_rate
 
     if cpi_yoy is not None:
@@ -125,6 +134,16 @@ def estimate_fed_probability(
 
     if spread_10y2y is not None:
         features["spread_10y2y"] = spread_10y2y
+
+    # National Financial Conditions Index — financial stress indicator
+    nfci, _ = get_latest_value("NFCI")
+    if nfci is not None:
+        features["nfci"] = nfci
+
+    # Core PCE — the Fed's preferred inflation measure
+    core_pce_yoy = get_yoy_change("PCEPILFE")
+    if core_pce_yoy is not None:
+        features["core_pce_yoy"] = core_pce_yoy
 
     cut_coef, cut_int = _load_cut_params()
     hike_coef, hike_int = _load_hike_params()

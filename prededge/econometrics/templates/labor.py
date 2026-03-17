@@ -12,6 +12,7 @@ import re
 from prededge.econometrics.data import (
     get_latest_value,
     get_mom_change,
+    get_mom_changes,
     get_moving_average,
     get_prior_value,
 )
@@ -30,6 +31,10 @@ _DEFAULT_ABOVE_COEFFICIENTS = {
     "payrolls_weakness": -0.5,     # Weak payrolls → rising unemployment
     "jolts_tightness": -0.6,       # Fewer openings → rising unemployment
     "lfpr_change": -0.3,           # Falling participation can mask true unemployment
+    "sahm_rule": 1.5,             # Sahm Rule — strong recession signal when > 0.5
+    "cont_claims_norm": 0.4,      # Continuing claims (normalized)
+    "unrate_momentum": 1.2,       # 3-month unemployment rate change
+    "quits_rate_norm": -0.3,      # JOLTS quits rate — higher quits = tighter market
 }
 _DEFAULT_INTERCEPT = 0.0
 
@@ -94,6 +99,25 @@ def estimate_labor_probability(
     lfpr_prior = get_prior_value("CIVPART", lag=1)
     if lfpr is not None and lfpr_prior is not None:
         features["lfpr_change"] = lfpr - lfpr_prior
+
+    # Sahm Rule — strong recession signal when > 0.5
+    sahm, _ = get_latest_value("SAHMREALTIME")
+    if sahm is not None:
+        features["sahm_rule"] = sahm
+
+    # Continuing claims (already fetched above) — normalize
+    if cont_claims is not None:
+        features["cont_claims_norm"] = (cont_claims - 1800000) / 500000
+
+    # Unemployment momentum — 3-month change
+    unrate_mom_changes = get_mom_changes("UNRATE", months=3)
+    if unrate_mom_changes and len(unrate_mom_changes) >= 3:
+        features["unrate_momentum"] = sum(unrate_mom_changes)
+
+    # JOLTS quits rate — higher quits = tighter labor market
+    quits_rate, _ = get_latest_value("JTSQUR")
+    if quits_rate is not None:
+        features["quits_rate_norm"] = (quits_rate - 2.5) / 0.5
 
     coef, intercept = _load_params()
     result = probit_model(features, coef, intercept)

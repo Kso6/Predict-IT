@@ -110,7 +110,7 @@ async def _cli_mode(query: str | None, scan: bool) -> None:
             try:
                 contracts = await search_markets(q)
                 matched = match_markets(contracts)
-                arbs = scan_all_for_arbs(matched, threshold=config.arb_threshold)
+                arbs = scan_all_for_arbs(matched)
                 all_arbs.extend(arbs)
             except Exception as e:
                 print(f"  Error: {e}")

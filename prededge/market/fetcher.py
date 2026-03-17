@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,8 @@ class MarketContract:
     volume: float | None = None
     expiry: str | None = None
     category: str | None = None
+    price_change_24h: float | None = None
+    fetched_at: datetime = field(default_factory=datetime.now)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
@@ -37,6 +40,16 @@ class MarketContract:
     @property
     def no_cents(self) -> int:
         return round(self.no_price * 100)
+
+    def liquidity_score(self) -> str:
+        """Return a liquidity tier based on volume."""
+        if self.volume is None or self.volume == 0:
+            return "NONE"
+        if self.volume > 100000:
+            return "HIGH"
+        if self.volume > 10000:
+            return "MEDIUM"
+        return "LOW"
 
 
 async def search_markets(query: str) -> list[MarketContract]:
@@ -76,7 +89,9 @@ async def _search_pmxt(query: str) -> list[MarketContract]:
         kalshi_markets = await asyncio.to_thread(kalshi.fetch_markets, query=query)
         if kalshi_markets:
             for m in kalshi_markets[:10]:
-                yes_price, no_price = _extract_pmxt_prices(m)
+                yes_price, no_price, pc24h = _extract_pmxt_prices(m)
+                if yes_price == 0.0 and no_price == 0.0:
+                    continue
                 contracts.append(MarketContract(
                     platform="kalshi",
                     title=_pmxt_title(m),
@@ -86,6 +101,7 @@ async def _search_pmxt(query: str) -> list[MarketContract]:
                     volume=_pmxt_volume(m),
                     expiry=_pmxt_expiry(m),
                     category=_pmxt_category(m),
+                    price_change_24h=pc24h,
                     raw=_pmxt_to_dict(m),
                 ))
     except Exception as e:
@@ -97,7 +113,9 @@ async def _search_pmxt(query: str) -> list[MarketContract]:
         poly_markets = await asyncio.to_thread(poly.fetch_markets, query=query)
         if poly_markets:
             for m in poly_markets[:10]:
-                yes_price, no_price = _extract_pmxt_prices(m)
+                yes_price, no_price, pc24h = _extract_pmxt_prices(m)
+                if yes_price == 0.0 and no_price == 0.0:
+                    continue
                 contracts.append(MarketContract(
                     platform="polymarket",
                     title=_pmxt_title(m),
@@ -107,6 +125,7 @@ async def _search_pmxt(query: str) -> list[MarketContract]:
                     volume=_pmxt_volume(m),
                     expiry=_pmxt_expiry(m),
                     category=_pmxt_category(m),
+                    price_change_24h=pc24h,
                     raw=_pmxt_to_dict(m),
                 ))
     except Exception as e:
@@ -115,15 +134,18 @@ async def _search_pmxt(query: str) -> list[MarketContract]:
     return contracts
 
 
-def _extract_pmxt_prices(market: Any) -> tuple[float, float]:
-    """Extract yes/no prices from a pmxt UnifiedMarket object.
+def _extract_pmxt_prices(market: Any) -> tuple[float, float, float | None]:
+    """Extract yes/no prices and 24h price change from a pmxt UnifiedMarket.
 
     UnifiedMarket has .yes and .no shorthand properties that return
     MarketOutcome objects with a .price attribute (0.0 to 1.0).
     Also has .outcomes list of MarketOutcome objects.
+
+    Returns (yes_price, no_price, price_change_24h).
     """
     yes_price = None
     no_price = None
+    price_change_24h = None
 
     # Try .yes/.no shorthand properties first
     try:
@@ -132,6 +154,9 @@ def _extract_pmxt_prices(market: Any) -> tuple[float, float]:
             p = getattr(yes_outcome, "price", None)
             if p is not None:
                 yes_price = _safe_float(p)
+            pc = getattr(yes_outcome, "priceChange24h", None)
+            if pc is not None:
+                price_change_24h = _safe_float(pc)
     except Exception:
         pass
 
@@ -153,6 +178,11 @@ def _extract_pmxt_prices(market: Any) -> tuple[float, float]:
                 p = getattr(first, "price", None)
                 if p is not None:
                     yes_price = _safe_float(p)
+                # Try to extract priceChange24h from first outcome
+                if price_change_24h is None:
+                    pc = getattr(first, "priceChange24h", None)
+                    if pc is not None:
+                        price_change_24h = _safe_float(pc)
                 if len(outcomes) >= 2:
                     p2 = getattr(outcomes[1], "price", None)
                     if p2 is not None:
@@ -171,7 +201,7 @@ def _extract_pmxt_prices(market: Any) -> tuple[float, float]:
         yes_price = 0.0
         no_price = 0.0
 
-    return yes_price, no_price
+    return yes_price, no_price, price_change_24h
 
 
 def _pmxt_title(market: Any) -> str:
@@ -253,6 +283,8 @@ async def _search_fallback(query: str) -> list[MarketContract]:
                         no_p = None
                     if yes_p is None or no_p is None:
                         logger.warning("Skipping Polymarket market with no price data: %s", m.get("question", ""))
+                        continue
+                    if yes_p == 0.0 and no_p == 0.0:
                         continue
                     contracts.append(MarketContract(
                         platform="polymarket",

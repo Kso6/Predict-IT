@@ -75,6 +75,10 @@ async def estimate_equities_probability(
                 annual_vol = 0.60
             annual_return = 0.0  # neutral assumption when no data
 
+        # Ethereum has higher vol than Bitcoin
+        if crypto_id == "ethereum":
+            annual_vol *= 1.35
+
     else:
         # S&P 500 / equity indices from FRED
         sp500_data = get_fred_series("SP500", periods=252)
@@ -93,7 +97,9 @@ async def estimate_equities_probability(
 
         if len(returns) >= 20:
             annual_return = float(returns.mean() * 252)
-            annual_vol = float(returns.std() * np.sqrt(252))
+            # Use EGARCH for equities (captures leverage effect)
+            garch_est = estimate_garch_volatility(returns, days_to_expiry=days_to_expiry, asymmetric=True)
+            annual_vol = garch_est.current_vol
         else:
             # Use VIX as volatility if historical returns are sparse
             vix, _ = get_latest_value("VIXCLS")
@@ -109,18 +115,25 @@ async def estimate_equities_probability(
         implied_vol = vix / 100
         annual_vol = 0.5 * annual_vol + 0.5 * implied_vol
 
-    # Equity valuation adjustment using real dividend yield from FRED
+    # S&P 500 YoY return as momentum signal
     gs10, _ = get_latest_value("GS10")
-    if gs10 is not None and not is_crypto:
-        # Use S&P 500 dividend yield from FRED series (if available)
-        # and estimate earnings yield as ~2x dividend yield
-        sp_div_yield = get_yoy_change("SP500")  # S&P YoY return as proxy
-        if sp_div_yield is not None:
-            # If S&P is returning well above 10Y yield, momentum is positive
-            if sp_div_yield > gs10:
+    if not is_crypto:
+        sp500_yoy_return = get_yoy_change("SP500")
+        if sp500_yoy_return is not None:
+            # Positive momentum → slightly higher drift
+            if sp500_yoy_return > 0:
                 annual_return += 0.01
-            elif sp_div_yield < -5:
+            elif sp500_yoy_return < -5:
                 annual_return -= 0.01
+
+    # Credit spreads — high yield spread affects equity returns
+    if not is_crypto:
+        hy_spread, _ = get_latest_value("BAMLH0A0HYM2")
+        if hy_spread is not None:
+            if hy_spread > 5:
+                annual_return -= 0.03  # wide spreads = risk-off, reduce drift
+            elif hy_spread < 3:
+                annual_return += 0.01  # tight spreads = risk-on, increase drift
 
     # 200-day MA distance (real data, not hardcoded)
     if not is_crypto:

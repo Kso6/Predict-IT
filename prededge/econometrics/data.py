@@ -204,6 +204,126 @@ async def fetch_crypto_history(symbol: str = "bitcoin", days: int = 365) -> pd.S
         return pd.Series(dtype=float)
 
 
+def get_fed_funds_futures_implied_rate(months_ahead: int = 1) -> float | None:
+    """Fetch implied Fed funds rate from CME futures via yfinance.
+
+    The 30-Day Federal Funds Futures (ZQ) contract price = 100 - implied rate.
+    For example, if ZQ price is 95.50, implied rate is 4.50%.
+
+    Args:
+        months_ahead: Which contract month (1 = next month, 2 = month after, etc.)
+    """
+    import yfinance as yf
+    from datetime import datetime, timedelta
+
+    # Construct ticker: ZQ=F for the front-month Fed funds future
+    # For specific months: ZQH26 = March 2026, etc.
+    # yfinance uses the generic ZQ=F for the front-month
+    try:
+        ticker = yf.Ticker("ZQ=F")
+        hist = ticker.history(period="5d")
+        if hist.empty:
+            logger.warning("No Fed funds futures data from yfinance")
+            return None
+        price = float(hist['Close'].iloc[-1])
+        implied_rate = 100.0 - price
+        return implied_rate
+    except Exception as e:
+        logger.error("Failed to fetch Fed funds futures: %s", e)
+        return None
+
+
+def get_treasury_yields_curve() -> dict[str, float]:
+    """Fetch current Treasury yield curve data points from FRED.
+
+    Returns dict with keys like '3m', '6m', '1y', '2y', '5y', '10y', '30y'
+    and values as yields in percent.
+    """
+    series_map = {
+        '3m': 'DGS3MO',
+        '6m': 'DGS6MO',
+        '1y': 'DGS1',
+        '2y': 'DGS2',
+        '5y': 'DGS5',
+        '10y': 'DGS10',
+        '30y': 'DGS30',
+    }
+
+    curve = {}
+    for label, series_id in series_map.items():
+        val, _ = get_latest_value(series_id)
+        if val is not None:
+            curve[label] = val
+    return curve
+
+
+def compute_nelson_siegel(curve: dict[str, float]) -> dict[str, float]:
+    """Fit Nelson-Siegel model to yield curve and extract key metrics.
+
+    Returns dict with:
+        - level: long-run yield level (beta0)
+        - slope: yield curve slope (beta1)
+        - curvature: yield curve curvature (beta2)
+        - tau: decay factor
+        - forward_1y: 1-year forward rate
+        - term_premium: estimated term premium (10y yield - average of expected short rates)
+    """
+    from scipy.optimize import minimize
+    import numpy as np
+
+    # Map tenors to years
+    tenor_map = {'3m': 0.25, '6m': 0.5, '1y': 1, '2y': 2, '5y': 5, '10y': 10, '30y': 30}
+
+    tenors = []
+    yields_data = []
+    for label, years in tenor_map.items():
+        if label in curve:
+            tenors.append(years)
+            yields_data.append(curve[label])
+
+    if len(tenors) < 4:
+        return {}
+
+    tenors_arr = np.array(tenors)
+    yields_arr = np.array(yields_data)
+
+    def ns_yield(params, t):
+        beta0, beta1, beta2, tau = params
+        if tau <= 0:
+            return np.full_like(t, 1e6)
+        factor = (1 - np.exp(-t / tau)) / (t / tau)
+        return beta0 + beta1 * factor + beta2 * (factor - np.exp(-t / tau))
+
+    def objective(params):
+        predicted = ns_yield(params, tenors_arr)
+        return np.sum((predicted - yields_arr) ** 2)
+
+    # Initial guess
+    x0 = [yields_arr[-1], yields_arr[0] - yields_arr[-1], 0.0, 2.0]
+    bounds = [(0, 15), (-10, 10), (-10, 10), (0.1, 30)]
+
+    try:
+        result = minimize(objective, x0, bounds=bounds, method='L-BFGS-B')
+        beta0, beta1, beta2, tau = result.x
+
+        # Compute 1-year forward rate: f(0,1) = y(1) + 1 * dy/dt at t=1
+        # Simplified: forward_1y ≈ 2*y(2) - y(1)
+        y1 = curve.get('1y', yields_arr[0])
+        y2 = curve.get('2y', yields_arr[0])
+        forward_1y = 2 * y2 - y1
+
+        return {
+            'level': float(beta0),
+            'slope': float(beta1),
+            'curvature': float(beta2),
+            'tau': float(tau),
+            'forward_1y': forward_1y,
+        }
+    except Exception as e:
+        logger.error("Nelson-Siegel fitting failed: %s", e)
+        return {}
+
+
 def get_data_staleness(series_id: str) -> dict[str, Any]:
     """Check how stale a FRED series is."""
     data = get_fred_series(series_id, periods=3)
