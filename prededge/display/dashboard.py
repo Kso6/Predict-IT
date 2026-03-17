@@ -310,9 +310,28 @@ class PredEdgeApp(App):
             )
             await prices_row.mount(poly_card)
 
+        # For generic category, run sentiment FIRST so we can feed it into the model
+        # For specialized categories, the econometric model runs independently
+        self._set_status("\u25b6 Analyzing sentiment via LLM...")
+        sentiment = await self._run_sentiment(query, event.title)
+
         # Run econometric model
         self._set_status("\u25b6 Running econometric model...")
-        model_result = await self._run_model(category, query)
+        if category == "generic":
+            # Use market price as prior (not a meaningless 50%)
+            # and sentiment to adjust — this avoids false "BUY NO" signals
+            market_price = 0.5
+            if event.kalshi:
+                market_price = event.kalshi.yes_price
+            elif event.polymarket:
+                market_price = event.polymarket.yes_price
+            model_result = await self._run_model(
+                category, query,
+                market_price=market_price,
+                sentiment_score=sentiment.score,
+            )
+        else:
+            model_result = await self._run_model(category, query)
 
         model_card = ModelCard(
             probability=model_result.probability,
@@ -341,10 +360,6 @@ class PredEdgeApp(App):
         else:
             await edge_section.mount(ArbAlert(has_arb=False))
 
-        # Sentiment
-        self._set_status("\u25b6 Analyzing sentiment via LLM...")
-        sentiment = await self._run_sentiment(query, event.title)
-
         sentiment_panel = SentimentPanel(
             score=sentiment.score,
             rationale=sentiment.rationale,
@@ -359,7 +374,13 @@ class PredEdgeApp(App):
 
         self._set_status(f"\u2714 Analysis complete: {event.title}")
 
-    async def _run_model(self, category: str, query: str) -> Any:
+    async def _run_model(
+        self,
+        category: str,
+        query: str,
+        market_price: float = 0.5,
+        sentiment_score: float = 0.0,
+    ) -> Any:
         """Run the appropriate econometric model."""
         from prededge.econometrics.models import ModelResult
 
@@ -386,7 +407,11 @@ class PredEdgeApp(App):
 
             else:
                 from prededge.econometrics.templates.generic import estimate_generic_probability
-                return estimate_generic_probability(query=query)
+                return estimate_generic_probability(
+                    base_rate=market_price,
+                    sentiment_score=sentiment_score,
+                    query=query,
+                )
 
         except Exception as e:
             logger.error("Model error for category %s: %s", category, e)
@@ -459,7 +484,7 @@ class PredEdgeApp(App):
             self._set_status(f"\u25b6 Scanning ({i + 1}/{len(scan_queries)}): {q}")
             try:
                 contracts = await search_markets(q)
-                matched = match_markets(contracts)
+                matched = match_markets(contracts, query=q)
 
                 from prededge.market.arbitrage import scan_all_for_arbs
                 arbs = scan_all_for_arbs(matched)

@@ -31,18 +31,22 @@ def estimate_generic_probability(
             sentiment_score=sentiment_score,
             sentiment_weight=0.3,
         )
+        result.model_type = "market_prior+sentiment"
     else:
+        # No sentiment available — defer to market price
+        # Use wider CI since we have no independent analysis
+        is_market_based = base_rate != 0.5
         result = ModelResult(
             probability=base_rate,
-            confidence_interval=0.20,
-            model_type="prior_only",
+            confidence_interval=0.15 if is_market_based else 0.20,
+            model_type="market_prior" if is_market_based else "prior_only",
             features_used={"base_rate": base_rate},
         )
 
     display = dict(result.features_used)
-    display["base_rate"] = base_rate
+    display["market_prior"] = base_rate
     if sentiment_score != 0.0:
-        display["sentiment_adjustment"] = sentiment_score
+        display["sentiment_score"] = sentiment_score
     result.features_used = display
 
     return result
