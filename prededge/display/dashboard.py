@@ -9,7 +9,6 @@ from typing import Any
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
-from textual.events import Key
 from textual.widgets import Footer, Header, Input, Label, Static
 
 from prededge.config import config
@@ -27,6 +26,16 @@ from prededge.market.fetcher import MarketContract, search_markets
 from prededge.market.matcher import MatchedEvent, match_markets
 
 logger = logging.getLogger(__name__)
+
+
+class _ResultsContainer(ScrollableContainer):
+    """Scroll container that never steals focus from the query input.
+
+    Without this, ScrollableContainer captures the space key for page-down,
+    making it impossible to type spaces in the query input.
+    """
+
+    can_focus = False
 
 
 class PredEdgeApp(App):
@@ -157,7 +166,7 @@ class PredEdgeApp(App):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield ScrollableContainer(
+        yield _ResultsContainer(
             Static(
                 "\n"
                 "  [bold #00d4ff]\u2588\u2588\u2588 PredEdge[/bold #00d4ff] [#888888]\u2014 Prediction Market Decision Support Terminal[/#888888]\n"
@@ -179,17 +188,6 @@ class PredEdgeApp(App):
         yield Static("\u25cf Ready \u2014 enter a query to begin", id="status-bar")
         yield Input(placeholder="Enter event query (e.g. 'Fed rate cut June')...", id="query-input")
         yield Footer()
-
-    def on_key(self, event: Key) -> None:
-        """Ensure all typing keys (including space) go to the input widget."""
-        input_widget = self.query_one("#query-input", Input)
-        if self.focused is not input_widget:
-            # Redirect focus to input so space and other keys work
-            input_widget.focus()
-            # Stop the event from being handled by ScrollableContainer (page down on space)
-            if event.key == "space":
-                event.stop()
-                event.prevent_default()
 
     async def on_mount(self) -> None:
         # Focus the input on start
@@ -218,7 +216,7 @@ class PredEdgeApp(App):
     async def _run_query(self, query: str) -> None:
         """Full analysis pipeline for a query."""
         self._last_query = query
-        container = self.query_one("#main-container", ScrollableContainer)
+        container = self.query_one("#main-container", _ResultsContainer)
 
         # Clear previous results
         for child in list(container.children):
@@ -424,7 +422,7 @@ class PredEdgeApp(App):
 
     async def _run_scan(self) -> None:
         """Scan all active markets for arbitrage opportunities."""
-        container = self.query_one("#main-container", ScrollableContainer)
+        container = self.query_one("#main-container", _ResultsContainer)
 
         # Clear
         for child in list(container.children):
@@ -493,7 +491,7 @@ class PredEdgeApp(App):
 
     async def action_clear(self) -> None:
         """Clear results and show welcome screen."""
-        container = self.query_one("#main-container", ScrollableContainer)
+        container = self.query_one("#main-container", _ResultsContainer)
         for child in list(container.children):
             child.remove()
         await container.mount(
