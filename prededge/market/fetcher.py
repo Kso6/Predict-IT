@@ -1,4 +1,11 @@
-"""Unified price fetch via pmxt for Kalshi and Polymarket."""
+"""Unified price fetch via pmxt for Kalshi and Polymarket.
+
+pmxt provides a CCXT-style unified API across prediction market exchanges.
+Key objects:
+- UnifiedMarket: has .marketId, .title, .outcomes, .yes, .no shorthands,
+  .volume24h, .volume, .resolutionDate, .category, .tags
+- MarketOutcome: has .outcomeId, .label, .price (0-1), .priceChange24h
+"""
 
 from __future__ import annotations
 
@@ -53,52 +60,157 @@ async def search_markets(query: str) -> list[MarketContract]:
 
 
 async def _search_pmxt(query: str) -> list[MarketContract]:
-    """Search via the pmxt unified API."""
-    import pmxt  # noqa: F811
+    """Search via the pmxt unified API.
+
+    pmxt exposes exchange classes (Kalshi, Polymarket) with a unified
+    fetch_markets(query=...) method returning UnifiedMarket objects.
+    """
+    import pmxt
 
     contracts: list[MarketContract] = []
 
-    # Search Kalshi
+    # Search Kalshi via pmxt unified interface
     try:
-        kalshi_markets = pmxt.search_kalshi(query)
+        kalshi = pmxt.Kalshi()
+        kalshi_markets = kalshi.fetch_markets(query=query)
         if kalshi_markets:
             for m in kalshi_markets[:10]:
-                yes_price = _extract_price(m, "yes")
-                no_price = _extract_price(m, "no")
+                yes_price, no_price = _extract_pmxt_prices(m)
                 contracts.append(MarketContract(
                     platform="kalshi",
-                    title=_extract_title(m),
-                    ticker=_extract_ticker(m),
+                    title=_pmxt_title(m),
+                    ticker=_pmxt_id(m),
                     yes_price=yes_price,
-                    no_price=no_price if no_price > 0 else 1.0 - yes_price,
-                    volume=_extract_volume(m),
-                    expiry=_extract_expiry(m),
-                    raw=m if isinstance(m, dict) else {},
+                    no_price=no_price,
+                    volume=_pmxt_volume(m),
+                    expiry=_pmxt_expiry(m),
+                    category=_pmxt_category(m),
+                    raw=_pmxt_to_dict(m),
                 ))
     except Exception as e:
         logger.warning("pmxt Kalshi search error: %s", e)
 
-    # Search Polymarket
+    # Search Polymarket via pmxt unified interface
     try:
-        poly_markets = pmxt.search_polymarket(query)
+        poly = pmxt.Polymarket()
+        poly_markets = poly.fetch_markets(query=query)
         if poly_markets:
             for m in poly_markets[:10]:
-                yes_price = _extract_price(m, "yes")
-                no_price = _extract_price(m, "no")
+                yes_price, no_price = _extract_pmxt_prices(m)
                 contracts.append(MarketContract(
                     platform="polymarket",
-                    title=_extract_title(m),
-                    ticker=_extract_ticker(m),
+                    title=_pmxt_title(m),
+                    ticker=_pmxt_id(m),
                     yes_price=yes_price,
-                    no_price=no_price if no_price > 0 else 1.0 - yes_price,
-                    volume=_extract_volume(m),
-                    expiry=_extract_expiry(m),
-                    raw=m if isinstance(m, dict) else {},
+                    no_price=no_price,
+                    volume=_pmxt_volume(m),
+                    expiry=_pmxt_expiry(m),
+                    category=_pmxt_category(m),
+                    raw=_pmxt_to_dict(m),
                 ))
     except Exception as e:
         logger.warning("pmxt Polymarket search error: %s", e)
 
     return contracts
+
+
+def _extract_pmxt_prices(market: Any) -> tuple[float, float]:
+    """Extract yes/no prices from a pmxt UnifiedMarket object.
+
+    UnifiedMarket has .yes and .no shorthand properties that return
+    MarketOutcome objects with a .price attribute (0.0 to 1.0).
+    Also has .outcomes list of MarketOutcome objects.
+    """
+    yes_price = 0.5
+    no_price = 0.5
+
+    # Try .yes/.no shorthand properties first
+    try:
+        yes_outcome = getattr(market, "yes", None)
+        if yes_outcome is not None:
+            yes_price = _safe_float(getattr(yes_outcome, "price", 0.5))
+    except Exception:
+        pass
+
+    try:
+        no_outcome = getattr(market, "no", None)
+        if no_outcome is not None:
+            no_price = _safe_float(getattr(no_outcome, "price", 0.5))
+    except Exception:
+        pass
+
+    # Fallback to .outcomes list
+    if yes_price == 0.5 and no_price == 0.5:
+        try:
+            outcomes = getattr(market, "outcomes", None)
+            if outcomes and len(outcomes) >= 1:
+                first = outcomes[0]
+                yes_price = _safe_float(getattr(first, "price", 0.5))
+                if len(outcomes) >= 2:
+                    no_price = _safe_float(getattr(outcomes[1], "price", 0.5))
+                else:
+                    no_price = 1.0 - yes_price
+        except Exception:
+            pass
+
+    # Ensure no_price is complementary if still default
+    if no_price == 0.5 and yes_price != 0.5:
+        no_price = 1.0 - yes_price
+
+    return yes_price, no_price
+
+
+def _pmxt_title(market: Any) -> str:
+    for attr in ("title", "description", "question"):
+        val = getattr(market, attr, None)
+        if val:
+            return str(val)
+    return "Unknown"
+
+
+def _pmxt_id(market: Any) -> str:
+    for attr in ("marketId", "market_id", "id"):
+        val = getattr(market, attr, None)
+        if val:
+            return str(val)
+    return ""
+
+
+def _pmxt_volume(market: Any) -> float | None:
+    for attr in ("volume24h", "volume", "liquidity"):
+        val = getattr(market, attr, None)
+        if val is not None:
+            return _safe_float(val)
+    return None
+
+
+def _pmxt_expiry(market: Any) -> str | None:
+    for attr in ("resolutionDate", "resolution_date", "endDate", "end_date"):
+        val = getattr(market, attr, None)
+        if val is not None:
+            return str(val)
+    return None
+
+
+def _pmxt_category(market: Any) -> str | None:
+    val = getattr(market, "category", None)
+    if val:
+        return str(val)
+    tags = getattr(market, "tags", None)
+    if tags and isinstance(tags, (list, tuple)) and tags:
+        return str(tags[0])
+    return None
+
+
+def _pmxt_to_dict(market: Any) -> dict:
+    """Convert a pmxt market object to a dict for storage."""
+    try:
+        if hasattr(market, "__dict__"):
+            return {k: str(v) for k, v in market.__dict__.items()
+                    if not k.startswith("_")}
+    except Exception:
+        pass
+    return {}
 
 
 async def _search_fallback(query: str) -> list[MarketContract]:
@@ -107,7 +219,7 @@ async def _search_fallback(query: str) -> list[MarketContract]:
 
     contracts: list[MarketContract] = []
 
-    # Polymarket CLOB API (public, no key needed)
+    # Polymarket Gamma API (public, no key needed)
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.get(
@@ -139,83 +251,6 @@ async def _search_fallback(query: str) -> list[MarketContract]:
         logger.warning("Polymarket fallback failed: %s", e)
 
     return contracts
-
-
-def _extract_price(market: Any, side: str) -> float:
-    """Extract yes/no price from a pmxt market object."""
-    if isinstance(market, dict):
-        if side == "yes":
-            for key in ("yes_price", "yesPrice", "yes_bid", "price", "lastTradeYes"):
-                if key in market:
-                    return _safe_float(market[key])
-            # Check nested
-            if "prices" in market and isinstance(market["prices"], dict):
-                return _safe_float(market["prices"].get("yes", 0.5))
-        else:
-            for key in ("no_price", "noPrice", "no_bid", "lastTradeNo"):
-                if key in market:
-                    return _safe_float(market[key])
-            if "prices" in market and isinstance(market["prices"], dict):
-                return _safe_float(market["prices"].get("no", 0.5))
-    # Try attribute access for objects
-    try:
-        if side == "yes":
-            for attr in ("yes_price", "price", "last_price"):
-                val = getattr(market, attr, None)
-                if val is not None:
-                    return _safe_float(val)
-        else:
-            for attr in ("no_price",):
-                val = getattr(market, attr, None)
-                if val is not None:
-                    return _safe_float(val)
-    except Exception:
-        pass
-    return 0.5
-
-
-def _extract_title(market: Any) -> str:
-    if isinstance(market, dict):
-        return market.get("title", market.get("question", market.get("name", "Unknown")))
-    for attr in ("title", "question", "name"):
-        val = getattr(market, attr, None)
-        if val:
-            return str(val)
-    return str(market)
-
-
-def _extract_ticker(market: Any) -> str:
-    if isinstance(market, dict):
-        return market.get("ticker", market.get("id", market.get("slug", "")))
-    for attr in ("ticker", "id", "slug"):
-        val = getattr(market, attr, None)
-        if val:
-            return str(val)
-    return ""
-
-
-def _extract_volume(market: Any) -> float | None:
-    if isinstance(market, dict):
-        for key in ("volume", "totalVolume", "volume24h"):
-            if key in market:
-                return _safe_float(market[key])
-    for attr in ("volume", "total_volume"):
-        val = getattr(market, attr, None)
-        if val is not None:
-            return _safe_float(val)
-    return None
-
-
-def _extract_expiry(market: Any) -> str | None:
-    if isinstance(market, dict):
-        for key in ("expiry", "endDate", "end_date", "close_time", "expirationTime"):
-            if key in market:
-                return str(market[key])
-    for attr in ("expiry", "end_date", "close_time"):
-        val = getattr(market, attr, None)
-        if val is not None:
-            return str(val)
-    return None
 
 
 def _safe_float(val: Any) -> float:
