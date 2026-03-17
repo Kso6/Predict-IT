@@ -65,14 +65,15 @@ async def _search_pmxt(query: str) -> list[MarketContract]:
     pmxt exposes exchange classes (Kalshi, Polymarket) with a unified
     fetch_markets(query=...) method returning UnifiedMarket objects.
     """
+    import asyncio
     import pmxt
 
     contracts: list[MarketContract] = []
 
-    # Search Kalshi via pmxt unified interface
+    # Search Kalshi via pmxt unified interface (run in thread to avoid blocking)
     try:
         kalshi = pmxt.Kalshi()
-        kalshi_markets = kalshi.fetch_markets(query=query)
+        kalshi_markets = await asyncio.to_thread(kalshi.fetch_markets, query=query)
         if kalshi_markets:
             for m in kalshi_markets[:10]:
                 yes_price, no_price = _extract_pmxt_prices(m)
@@ -93,7 +94,7 @@ async def _search_pmxt(query: str) -> list[MarketContract]:
     # Search Polymarket via pmxt unified interface
     try:
         poly = pmxt.Polymarket()
-        poly_markets = poly.fetch_markets(query=query)
+        poly_markets = await asyncio.to_thread(poly.fetch_markets, query=query)
         if poly_markets:
             for m in poly_markets[:10]:
                 yes_price, no_price = _extract_pmxt_prices(m)

@@ -232,7 +232,7 @@ async def _run_model_cli(category: str, query: str):
             return estimate_labor_probability(query=query)
         elif category == "equities":
             from prededge.econometrics.templates.equities import estimate_equities_probability
-            return estimate_equities_probability(query=query)
+            return await estimate_equities_probability(query=query)
         else:
             from prededge.econometrics.templates.generic import estimate_generic_probability
             return estimate_generic_probability(query=query)

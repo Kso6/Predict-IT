@@ -27,7 +27,7 @@ from prededge.econometrics.volatility import compute_return_series, estimate_gar
 logger = logging.getLogger(__name__)
 
 
-def estimate_equities_probability(
+async def estimate_equities_probability(
     strike: float | None = None,
     expiry_date: str | None = None,
     query: str = "",
@@ -47,12 +47,7 @@ def estimate_equities_probability(
 
     if is_crypto:
         # Fetch real crypto data from CoinGecko
-        loop = asyncio.get_event_loop()
-        try:
-            current_level = loop.run_until_complete(fetch_crypto_price(crypto_id))
-        except RuntimeError:
-            # If no event loop, create one
-            current_level = asyncio.run(fetch_crypto_price(crypto_id))
+        current_level = await fetch_crypto_price(crypto_id)
 
         if current_level is None:
             logger.warning("Could not fetch %s price — cannot estimate", crypto_id)
@@ -65,10 +60,7 @@ def estimate_equities_probability(
             )
 
         # Fetch historical data for return/vol estimation
-        try:
-            history = loop.run_until_complete(fetch_crypto_history(crypto_id, days=365))
-        except RuntimeError:
-            history = asyncio.run(fetch_crypto_history(crypto_id, days=365))
+        history = await fetch_crypto_history(crypto_id, days=365)
 
         if not history.empty and len(history) >= 30:
             returns = compute_return_series(history)

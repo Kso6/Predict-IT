@@ -77,12 +77,12 @@ async def score_sentiment(
 
 
 async def _score_openai(prompt: str, count: int) -> SentimentResult:
-    """Score using OpenAI API."""
+    """Score using OpenAI API (async to avoid blocking the event loop)."""
     try:
-        from openai import OpenAI
+        from openai import AsyncOpenAI
 
-        client = OpenAI(api_key=config.openai_api_key)
-        response = client.chat.completions.create(
+        client = AsyncOpenAI(api_key=config.openai_api_key)
+        response = await client.chat.completions.create(
             model="gpt-4o-mini",
             max_tokens=200,
             messages=[{"role": "user", "content": prompt}],

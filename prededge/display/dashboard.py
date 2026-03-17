@@ -375,7 +375,7 @@ class PredEdgeApp(App):
 
             elif category == "equities":
                 from prededge.econometrics.templates.equities import estimate_equities_probability
-                return estimate_equities_probability(query=query)
+                return await estimate_equities_probability(query=query)
 
             else:
                 from prededge.econometrics.templates.generic import estimate_generic_probability
@@ -491,12 +491,12 @@ class PredEdgeApp(App):
         if self._last_query:
             asyncio.create_task(self._run_query(self._last_query))
 
-    def action_clear(self) -> None:
+    async def action_clear(self) -> None:
         """Clear results and show welcome screen."""
         container = self.query_one("#main-container", ScrollableContainer)
         for child in list(container.children):
             child.remove()
-        container.mount(
+        await container.mount(
             Static(
                 "\n"
                 "  [bold #00d4ff]\u2588\u2588\u2588 PredEdge[/bold #00d4ff] [#888888]\u2014 Prediction Market Decision Support Terminal[/#888888]\n"

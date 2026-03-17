@@ -101,13 +101,13 @@ def estimate_gdp_probability(
 
     if direction == "above":
         result = ols_to_probability(
-            features, coef, intercept, resid_std,
+            features, coef, intercept,
             threshold=threshold,
             residual_std=resid_std,
         )
     else:
         result = ols_to_probability(
-            features, coef, intercept, resid_std,
+            features, coef, intercept,
             threshold=threshold,
             residual_std=resid_std,
         )
