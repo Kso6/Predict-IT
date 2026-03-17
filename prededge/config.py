@@ -72,6 +72,21 @@ class Config:
             "stock market", "equity", "btc", "bitcoin", "eth", "ethereum",
             "index level",
         ],
+        "tech_layoffs": [
+            "layoff", "layoffs", "tech layoff", "job cuts", "restructuring",
+            "workforce reduction", "headcount", "downsizing",
+            "fired", "firing",
+        ],
+        "geopolitics": [
+            "war", "invasion", "sanctions", "nato", "china", "russia", "ukraine",
+            "taiwan", "iran", "nuclear", "missile", "ceasefire", "peace",
+            "tariff", "tariffs", "trade war", "embargo",
+        ],
+        "elections": [
+            "election", "vote", "poll", "ballot", "candidate", "primary",
+            "democrat", "republican", "senate", "congress", "governor",
+            "president", "prime minister",
+        ],
     })
 
     def __post_init__(self) -> None:
@@ -90,11 +105,19 @@ class Config:
 
     def detect_category(self, query: str) -> str:
         """Detect which econometric template to use based on query keywords."""
+        import re
         query_lower = query.lower()
+        query_words = set(re.findall(r'\b\w+\b', query_lower))
         for category, keywords in self.category_keywords.items():
             for kw in keywords:
-                if kw in query_lower:
-                    return category
+                # Multi-word keywords: check substring match
+                if " " in kw:
+                    if kw in query_lower:
+                        return category
+                else:
+                    # Single-word keywords: exact word match (not substring)
+                    if kw in query_words:
+                        return category
         return "generic"
 
 

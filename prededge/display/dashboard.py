@@ -313,11 +313,11 @@ class PredEdgeApp(App):
         # For generic category, run sentiment FIRST so we can feed it into the model
         # For specialized categories, the econometric model runs independently
         self._set_status("\u25b6 Analyzing sentiment via LLM...")
-        sentiment = await self._run_sentiment(query, event.title)
+        sentiment, headlines = await self._run_sentiment(query, event.title)
 
         # Run econometric model
         self._set_status("\u25b6 Running econometric model...")
-        if category == "generic":
+        if category in ("generic", "tech_layoffs", "geopolitics", "elections"):
             # Use market price as prior (not a meaningless 50%)
             # and sentiment to adjust — this avoids false "BUY NO" signals
             market_price = 0.5
@@ -325,10 +325,17 @@ class PredEdgeApp(App):
                 market_price = event.kalshi.yes_price
             elif event.polymarket:
                 market_price = event.polymarket.yes_price
+            market_prices = {
+                "kalshi": event.kalshi.yes_price if event.kalshi else None,
+                "polymarket": event.polymarket.yes_price if event.polymarket else None,
+            }
             model_result = await self._run_model(
                 category, query,
                 market_price=market_price,
                 sentiment_score=sentiment.score,
+                event_title=event.title,
+                market_prices=market_prices,
+                headlines=headlines,
             )
         else:
             model_result = await self._run_model(category, query)
@@ -380,6 +387,9 @@ class PredEdgeApp(App):
         query: str,
         market_price: float = 0.5,
         sentiment_score: float = 0.0,
+        event_title: str = "",
+        market_prices: dict[str, float | None] | None = None,
+        headlines: list | None = None,
     ) -> Any:
         """Run the appropriate econometric model."""
         from prededge.econometrics.models import ModelResult
@@ -406,11 +416,15 @@ class PredEdgeApp(App):
                 return await estimate_equities_probability(query=query)
 
             else:
+                # Generic model (also handles tech_layoffs, geopolitics, elections)
                 from prededge.econometrics.templates.generic import estimate_generic_probability
-                return estimate_generic_probability(
+                return await estimate_generic_probability(
                     base_rate=market_price,
                     sentiment_score=sentiment_score,
                     query=query,
+                    event_title=event_title,
+                    market_prices=market_prices,
+                    headlines=headlines,
                 )
 
         except Exception as e:
@@ -423,8 +437,8 @@ class PredEdgeApp(App):
                 diagnostics={"error": str(e)},
             )
 
-    async def _run_sentiment(self, query: str, event_title: str) -> Any:
-        """Run sentiment analysis."""
+    async def _run_sentiment(self, query: str, event_title: str) -> tuple[Any, list]:
+        """Run sentiment analysis and return (result, raw_headlines)."""
         from prededge.sentiment.scorer import SentimentResult
 
         try:
@@ -432,7 +446,8 @@ class PredEdgeApp(App):
             from prededge.sentiment.scorer import score_sentiment
 
             headlines = await scrape_headlines(query)
-            return await score_sentiment(headlines, event_title)
+            result = await score_sentiment(headlines, event_title)
+            return result, headlines
 
         except Exception as e:
             logger.error("Sentiment error: %s", e)
@@ -441,7 +456,7 @@ class PredEdgeApp(App):
                 rationale=f"Error: {e}",
                 headline_count=0,
                 source="error",
-            )
+            ), []
 
     async def _watch_loop(self, query: str) -> None:
         """Refresh prices periodically in watch mode."""
