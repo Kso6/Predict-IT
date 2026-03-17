@@ -9,6 +9,7 @@ from typing import Any
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
+from textual.events import Key
 from textual.widgets import Footer, Header, Input, Label, Static
 
 from prededge.config import config
@@ -149,6 +150,14 @@ class PredEdgeApp(App):
         Binding("ctrl+r", "refresh", "Refresh"),
         Binding("escape", "clear", "Clear"),
     ]
+
+    def on_key(self, event: Key) -> None:
+        """Force space into the Input — Textual's Screen captures it for scrolling."""
+        if event.key == "space":
+            input_widget = self.query_one("#query-input", Input)
+            input_widget.insert_text_at_cursor(" ")
+            event.stop()
+            event.prevent_default()
 
     def __init__(
         self,
