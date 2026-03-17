@@ -25,6 +25,20 @@ logger = logging.getLogger(__name__)
 KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2"
 POLYMARKET_GAMMA_API = "https://gamma-api.polymarket.com"
 
+_COMMON_WORDS = frozenset({
+    "will", "the", "before", "after", "above", "below", "more", "than",
+    "what", "when", "how", "this", "that", "from", "with", "have", "been",
+    "does", "rate", "rates", "price", "increase", "decrease", "cut",
+    "change", "market", "next", "year", "month", "day", "week",
+    # Month names (match too many unrelated series)
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    # Short generic words
+    "for", "and", "not", "are", "was", "but", "all", "can", "had", "her",
+    "one", "our", "out", "new", "now", "way", "may", "any", "its",
+})
+
 _kalshi_series_cache = None  # type: list[dict] | None
 _kalshi_series_cache_time = None  # type: datetime | None
 
@@ -120,7 +134,10 @@ def _score_series(query_lower: str, query_words: set, title: str, ticker: str) -
     title_word_hits = sum(1 for w in query_words if w in title_lower)
 
     # Count how many query words appear in ticker (strong signal for abbreviations)
-    ticker_hits = sum(1 for w in query_words if w in ticker_lower)
+    # Only count non-common words to avoid false matches on generic terms
+    ticker_hits = sum(
+        1 for w in query_words if w in ticker_lower and w not in _COMMON_WORDS
+    )
 
     # Check partial word matches (e.g., "rate" matching "rates")
     title_words = title_lower.split()
@@ -131,21 +148,25 @@ def _score_series(query_lower: str, query_words: set, title: str, ticker: str) -
         if len(qw) >= 3 and len(tw) >= 3
     )
 
-    # Composite score
-    score = fuzzy
+    # Composite score — ADDITIVE so that multiple signals compound
+    # (max-based scoring created too many ties at 75)
+    score = fuzzy  # base: 0-100
 
-    # Bonus for word-level matches
-    if title_word_hits >= 2:
-        score = max(score, 55 + title_word_hits * 10)
-    elif title_word_hits == 1:
-        score = max(score, 40)
+    # Count distinctive (non-common) word hits in title
+    distinctive_title_hits = sum(
+        1 for w in query_words if w in title_lower and w not in _COMMON_WORDS and len(w) >= 3
+    )
+    score += distinctive_title_hits * 25  # strong boost per distinctive word
 
-    # Strong bonus for ticker matches (abbreviations like "rba" in "kxrbadecision")
-    if ticker_hits > 0:
-        score = max(score, 60 + ticker_hits * 15)
+    # Ticker matches (abbreviations like "rba" in "kxrbadecision")
+    score += ticker_hits * 30  # very strong boost per ticker match
+
+    # Common word hits in title (weak signal but still additive)
+    common_title_hits = title_word_hits - distinctive_title_hits
+    score += common_title_hits * 3
 
     if partial:
-        score = max(score, 45)
+        score += 5
 
     return score
 
@@ -309,9 +330,18 @@ async def _search_polymarket(client: httpx.AsyncClient, query: str) -> list[Mark
         title_lower = title.lower()
 
         fuzzy_score = fuzz.token_set_ratio(query_lower, title_lower)
-        word_overlap = sum(1 for w in query_words if w in title_lower)
+        word_overlap = sum(1 for w in query_words if len(w) >= 2 and w in title_lower)
 
-        if fuzzy_score < 40 and word_overlap < 2:
+        # A distinctive word is 3+ chars and NOT a common English word
+        # 3-char threshold catches acronyms like "rba", "fed", "btc", "gdp"
+        has_distinctive = any(
+            w in title_lower
+            for w in query_words
+            if len(w) >= 3 and w not in _COMMON_WORDS
+        )
+
+        # Keep only if: fuzzy >= 50, OR 2+ word overlap, OR distinctive word match
+        if fuzzy_score < 50 and word_overlap < 2 and not has_distinctive:
             continue
 
         # Extract prices

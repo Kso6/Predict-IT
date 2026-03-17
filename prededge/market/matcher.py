@@ -46,7 +46,7 @@ def match_markets(
     contracts: list[MarketContract],
     threshold: float = 70.0,
     query: str = "",
-    relevance_threshold: float = 30.0,
+    relevance_threshold: float = 50.0,
 ) -> list[MatchedEvent]:
     """Match contracts across platforms by fuzzy title similarity.
 
@@ -117,21 +117,48 @@ def match_markets(
                 kalshi=None, polymarket=p, match_score=0, title=p.title,
             ))
 
-    # Sort: matched (both platforms) first, then by match score
-    matched_events.sort(key=lambda e: (not e.has_both, -e.match_score))
+    # Sort by relevance to the original query, then by cross-platform match
+    if query:
+        def _relevance(e: MatchedEvent) -> float:
+            return fuzz.token_set_ratio(query.lower(), e.title.lower())
+
+        matched_events.sort(
+            key=lambda e: (-_relevance(e), not e.has_both, -e.match_score)
+        )
+    else:
+        matched_events.sort(key=lambda e: (not e.has_both, -e.match_score))
+
     return matched_events
+
+
+_COMMON_WORDS = frozenset({
+    "will", "the", "before", "after", "above", "below", "more", "than",
+    "what", "when", "how", "this", "that", "from", "with", "have", "been",
+    "does", "rate", "rates", "price", "increase", "decrease", "cut",
+    "change", "market", "next", "year", "month", "day", "week",
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    "for", "and", "not", "are", "was", "but", "all", "can", "had", "her",
+    "one", "our", "out", "new", "now", "way", "may", "any", "its",
+})
 
 
 def _filter_relevant(
     contracts: list[MarketContract],
     query: str,
-    threshold: float = 30.0,
+    threshold: float = 50.0,
 ) -> list[MarketContract]:
     """Filter contracts to only those relevant to the user's query.
 
-    Uses fuzzy matching between the query and each contract title.
-    This prevents returning completely unrelated markets (e.g., Kim Kardashian
-    when the user searched for "RBA cut rates").
+    A contract is kept when ANY of these conditions is met:
+      1. fuzzy_score >= 50
+      2. word_overlap >= 2 (at least 2 query words appear in the title)
+      3. A distinctive word match — a query word that is 4+ chars AND is
+         NOT a common English word appears in the title.
+
+    This prevents returning completely unrelated markets (e.g., Spotify price
+    increase when the user searched for "RBA increase rates in march").
     """
     query_lower = query.lower()
     query_words = set(query_lower.split())
@@ -140,16 +167,28 @@ def _filter_relevant(
     for c in contracts:
         title_lower = c.title.lower()
 
-        # Check fuzzy similarity
+        # Condition 1: fuzzy similarity
         fuzzy_score = fuzz.token_set_ratio(query_lower, title_lower)
-
-        # Also check if any meaningful query word appears in the title
-        word_overlap = any(
-            w in title_lower for w in query_words if len(w) >= 3
-        )
-
-        if fuzzy_score >= threshold or word_overlap:
+        if fuzzy_score >= threshold:
             relevant.append(c)
+            continue
+
+        # Condition 2: at least 2 query words appear in the title
+        word_overlap = sum(1 for w in query_words if len(w) >= 2 and w in title_lower)
+        if word_overlap >= 2:
+            relevant.append(c)
+            continue
+
+        # Condition 3: a distinctive (non-common, 3+ char) query word in the title
+        # 3-char threshold catches acronyms like "rba", "fed", "btc", "gdp"
+        has_distinctive = any(
+            w in title_lower
+            for w in query_words
+            if len(w) >= 3 and w not in _COMMON_WORDS
+        )
+        if has_distinctive:
+            relevant.append(c)
+            continue
 
     return relevant
 
