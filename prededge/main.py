@@ -141,9 +141,9 @@ async def _cli_mode(query: str | None, scan: bool) -> None:
         print("No markets found.")
         return
 
-    matched = match_markets(contracts)
+    matched = match_markets(contracts, query=query)
     if not matched:
-        print("No matchable events found.")
+        print("No relevant markets found for this query.")
         return
 
     event = matched[0]

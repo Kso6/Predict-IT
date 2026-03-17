@@ -42,17 +42,28 @@ class MatchedEvent:
         return " + ".join(parts)
 
 
-def match_markets(contracts: list[MarketContract], threshold: float = 70.0) -> list[MatchedEvent]:
+def match_markets(
+    contracts: list[MarketContract],
+    threshold: float = 70.0,
+    query: str = "",
+    relevance_threshold: float = 30.0,
+) -> list[MatchedEvent]:
     """Match contracts across platforms by fuzzy title similarity.
 
     Groups contracts by platform, then matches Kalshi and Polymarket
     contracts with similar titles. Unmatched contracts are returned as
     single-platform events.
 
-    Uses a threshold of 70 (up from 50) to avoid false positive matches.
-    Also applies secondary validation: if both titles contain numbers,
-    they must be similar or the match is rejected.
+    Args:
+        contracts: List of contracts from all platforms.
+        threshold: Minimum fuzzy score for cross-platform matching.
+        query: Original user query — used to filter irrelevant results.
+        relevance_threshold: Minimum relevance score vs. query to keep.
     """
+    # Filter out contracts that are irrelevant to the user's query
+    if query:
+        contracts = _filter_relevant(contracts, query, relevance_threshold)
+
     kalshi = [c for c in contracts if c.platform == "kalshi"]
     poly = [c for c in contracts if c.platform == "polymarket"]
 
@@ -109,6 +120,38 @@ def match_markets(contracts: list[MarketContract], threshold: float = 70.0) -> l
     # Sort: matched (both platforms) first, then by match score
     matched_events.sort(key=lambda e: (not e.has_both, -e.match_score))
     return matched_events
+
+
+def _filter_relevant(
+    contracts: list[MarketContract],
+    query: str,
+    threshold: float = 30.0,
+) -> list[MarketContract]:
+    """Filter contracts to only those relevant to the user's query.
+
+    Uses fuzzy matching between the query and each contract title.
+    This prevents returning completely unrelated markets (e.g., Kim Kardashian
+    when the user searched for "RBA cut rates").
+    """
+    query_lower = query.lower()
+    query_words = set(query_lower.split())
+
+    relevant = []
+    for c in contracts:
+        title_lower = c.title.lower()
+
+        # Check fuzzy similarity
+        fuzzy_score = fuzz.token_set_ratio(query_lower, title_lower)
+
+        # Also check if any meaningful query word appears in the title
+        word_overlap = any(
+            w in title_lower for w in query_words if len(w) >= 3
+        )
+
+        if fuzzy_score >= threshold or word_overlap:
+            relevant.append(c)
+
+    return relevant
 
 
 def _similarity(a: str, b: str) -> float:

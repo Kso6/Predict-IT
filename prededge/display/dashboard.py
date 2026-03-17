@@ -248,10 +248,10 @@ class PredEdgeApp(App):
             return
 
         # Step 2: Match across platforms
-        matched = match_markets(contracts)
+        matched = match_markets(contracts, query=query)
         if not matched:
             await container.mount(
-                Label("[bold #ffaa00]\u26a0 No matchable events found across platforms.[/bold #ffaa00]")
+                Label("[bold #ffaa00]\u26a0 No relevant markets found. Try different keywords.[/bold #ffaa00]")
             )
             self._set_status("\u26a0 No events matched")
             return
