@@ -195,14 +195,19 @@ async def _fetch_series_markets(
         title = m.get("title", m.get("subtitle", series_title))
         ticker = m.get("ticker", "")
 
-        # Extract prices — try multiple fields
+        # Extract prices — Kalshi API uses _dollars suffix for dollar amounts
         yes_price = (
-            _safe_float(m.get("yes_ask"))
+            _safe_float(m.get("yes_ask_dollars"))
+            or _safe_float(m.get("yes_bid_dollars"))
+            or _safe_float(m.get("last_price_dollars"))
+            or _safe_float(m.get("yes_ask"))
             or _safe_float(m.get("yes_bid"))
             or _safe_float(m.get("last_price"))
         )
         no_price = (
-            _safe_float(m.get("no_ask"))
+            _safe_float(m.get("no_ask_dollars"))
+            or _safe_float(m.get("no_bid_dollars"))
+            or _safe_float(m.get("no_ask"))
             or _safe_float(m.get("no_bid"))
         )
 
@@ -226,7 +231,7 @@ async def _fetch_series_markets(
         if no_price > 1:
             no_price /= 100
 
-        volume = _safe_float(m.get("volume")) or _safe_float(m.get("volume_24h"))
+        volume = _safe_float(m.get("volume_fp")) or _safe_float(m.get("volume")) or _safe_float(m.get("volume_24h_fp")) or _safe_float(m.get("volume_24h"))
         expiry = m.get("close_time") or m.get("expiration_time")
 
         contracts.append(MarketContract(
