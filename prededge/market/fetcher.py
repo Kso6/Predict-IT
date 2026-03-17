@@ -1,17 +1,16 @@
 """Market data fetching from Kalshi and Polymarket public APIs.
 
 Kalshi: REST API at api.elections.kalshi.com — no auth needed for reading.
-  - Series endpoint lists all series (searchable locally).
-  - Events endpoint returns event-level data with nested markets.
-  - Markets endpoint supports filtering by series_ticker/event_ticker.
+  - Series endpoint lists all ~9000 series (cached, searched locally).
+  - Markets endpoint returns markets per series with prices.
 
 Polymarket: Gamma API at gamma-api.polymarket.com — no auth needed.
-  - CLOB API provides order book data.
-  - Gamma API provides market metadata.
+  - Fetches active markets, filtered locally for relevance.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
@@ -23,11 +22,9 @@ from rapidfuzz import fuzz
 
 logger = logging.getLogger(__name__)
 
-# API endpoints
 KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2"
 POLYMARKET_GAMMA_API = "https://gamma-api.polymarket.com"
 
-# Cache Kalshi series list (rarely changes)
 _kalshi_series_cache = None  # type: list[dict] | None
 _kalshi_series_cache_time = None  # type: datetime | None
 
@@ -36,7 +33,7 @@ _kalshi_series_cache_time = None  # type: datetime | None
 class MarketContract:
     """A single prediction market contract."""
 
-    platform: str  # "kalshi" or "polymarket"
+    platform: str
     title: str
     ticker: str
     yes_price: float
@@ -71,23 +68,25 @@ async def search_markets(query: str) -> list[MarketContract]:
     contracts = []  # type: list[MarketContract]
 
     async with httpx.AsyncClient(timeout=20) as client:
-        try:
-            kalshi_results = await _search_kalshi(client, query)
-            contracts.extend(kalshi_results)
-        except Exception as e:
-            logger.warning("Kalshi search failed: %s", e)
+        # Run both platform searches concurrently
+        kalshi_task = asyncio.create_task(_search_kalshi(client, query))
+        poly_task = asyncio.create_task(_search_polymarket(client, query))
 
-        try:
-            poly_results = await _search_polymarket(client, query)
-            contracts.extend(poly_results)
-        except Exception as e:
-            logger.warning("Polymarket search failed: %s", e)
+        kalshi_results = await kalshi_task
+        poly_results = await poly_task
+
+        contracts.extend(kalshi_results)
+        contracts.extend(poly_results)
 
     return contracts
 
 
+# ---------------------------------------------------------------------------
+# Kalshi
+# ---------------------------------------------------------------------------
+
 async def _get_kalshi_series(client: httpx.AsyncClient) -> list[dict]:
-    """Fetch and cache the list of all Kalshi series."""
+    """Fetch and cache all Kalshi series (10 min TTL)."""
     global _kalshi_series_cache, _kalshi_series_cache_time
 
     now = datetime.now()
@@ -106,142 +105,206 @@ async def _get_kalshi_series(client: httpx.AsyncClient) -> list[dict]:
     return series
 
 
-async def _search_kalshi(client: httpx.AsyncClient, query: str) -> list[MarketContract]:
-    """Search Kalshi by matching query against series titles, then fetching markets."""
+def _score_series(query_lower: str, query_words: set, title: str, ticker: str) -> float:
+    """Score how relevant a Kalshi series is to a query.
+
+    Returns a relevance score (higher = more relevant).
+    """
+    title_lower = title.lower()
+    ticker_lower = ticker.lower()
+
+    # Fuzzy full-query match against title
+    fuzzy = fuzz.token_set_ratio(query_lower, title_lower)
+
+    # Count how many query words appear in title
+    title_word_hits = sum(1 for w in query_words if w in title_lower)
+
+    # Count how many query words appear in ticker (strong signal for abbreviations)
+    ticker_hits = sum(1 for w in query_words if w in ticker_lower)
+
+    # Check partial word matches (e.g., "rate" matching "rates")
+    title_words = title_lower.split()
+    partial = any(
+        qw in tw or tw in qw
+        for qw in query_words
+        for tw in title_words
+        if len(qw) >= 3 and len(tw) >= 3
+    )
+
+    # Composite score
+    score = fuzzy
+
+    # Bonus for word-level matches
+    if title_word_hits >= 2:
+        score = max(score, 55 + title_word_hits * 10)
+    elif title_word_hits == 1:
+        score = max(score, 40)
+
+    # Strong bonus for ticker matches (abbreviations like "rba" in "kxrbadecision")
+    if ticker_hits > 0:
+        score = max(score, 60 + ticker_hits * 15)
+
+    if partial:
+        score = max(score, 45)
+
+    return score
+
+
+async def _fetch_series_markets(
+    client: httpx.AsyncClient,
+    series_ticker: str,
+    series_title: str,
+) -> list[MarketContract]:
+    """Fetch markets for a single Kalshi series."""
     contracts = []  # type: list[MarketContract]
 
-    # Step 1: Fetch all series and find relevant ones
-    all_series = await _get_kalshi_series(client)
-    query_lower = query.lower()
-    query_words = set(w for w in query_lower.split() if len(w) >= 2)
-
-    matching_tickers = []
-    for s in all_series:
-        title = s.get("title", "").lower()
-        ticker = s.get("ticker", "").lower()
-
-        # Check relevance via multiple signals
-        fuzzy_score = fuzz.token_set_ratio(query_lower, title)
-        word_overlap = sum(1 for w in query_words if w in title)
-        # Also check if query words appear in the ticker (e.g., "rba" in "kxrbadecision")
-        ticker_overlap = sum(1 for w in query_words if w in ticker)
-        # Partial matching: check if any query word is a substring of title words
-        partial_match = any(
-            qw in tw or tw in qw
-            for qw in query_words
-            for tw in title.split()
-            if len(qw) >= 3 and len(tw) >= 3
-        )
-
-        score = max(
-            fuzzy_score,
-            word_overlap * 30,   # 2 word overlaps = 60
-            ticker_overlap * 50,  # ticker match is very strong signal
-        )
-        if partial_match:
-            score = max(score, 45)
-        # Boost when query word is an exact abbreviation match in ticker
-        # e.g., "rba" in "kxrbadecision" should score very high
-        if ticker_overlap > 0:
-            score += 20
-
-        if score >= 40:
-            matching_tickers.append((s.get("ticker", ""), s.get("title", ""), score))
-
-    # Sort by relevance
-    matching_tickers.sort(key=lambda x: x[2], reverse=True)
-
-    # Step 2: For top matching series, fetch their markets
-    # Fetch markets for top matches — generous limit needed since
-    # common words like "cut"/"rates" match many irrelevant series
-    for series_ticker, series_title, score in matching_tickers[:50]:
+    try:
         resp = await client.get(
             f"{KALSHI_API}/markets",
             params={"series_ticker": series_ticker, "limit": 20},
         )
         if resp.status_code != 200:
+            return contracts
+    except Exception:
+        return contracts
+
+    markets = resp.json().get("markets", [])
+    for m in markets:
+        status = m.get("status", "")
+        title = m.get("title", m.get("subtitle", series_title))
+        ticker = m.get("ticker", "")
+
+        # Extract prices — try multiple fields
+        yes_price = (
+            _safe_float(m.get("yes_ask"))
+            or _safe_float(m.get("yes_bid"))
+            or _safe_float(m.get("last_price"))
+        )
+        no_price = (
+            _safe_float(m.get("no_ask"))
+            or _safe_float(m.get("no_bid"))
+        )
+
+        # For finalized markets, derive from result
+        if status == "finalized" and not yes_price and not no_price:
+            result_str = str(m.get("result", "")).lower()
+            if result_str == "yes":
+                yes_price, no_price = 1.0, 0.0
+            elif result_str == "no":
+                yes_price, no_price = 0.0, 1.0
+
+        if not no_price and yes_price:
+            no_price = 100 - yes_price if yes_price > 1 else 1.0 - yes_price
+
+        if not yes_price and not no_price:
             continue
 
-        markets = resp.json().get("markets", [])
-        for m in markets:
-            status = m.get("status", "")
+        # Normalize from cents to 0-1
+        if yes_price > 1:
+            yes_price /= 100
+        if no_price > 1:
+            no_price /= 100
 
-            title = m.get("title", m.get("subtitle", series_title))
-            ticker = m.get("ticker", "")
+        volume = _safe_float(m.get("volume")) or _safe_float(m.get("volume_24h"))
+        expiry = m.get("close_time") or m.get("expiration_time")
 
-            # Extract prices — try multiple fields
-            # Kalshi prices may be in cents (0-100) or decimals (0-1)
-            yes_price = (
-                _safe_float(m.get("yes_ask"))
-                or _safe_float(m.get("yes_bid"))
-                or _safe_float(m.get("last_price"))
-                or _safe_float(m.get("result"))  # finalized markets
-                or _safe_float(m.get("yes_sub_title"))
-            )
-            no_price = (
-                _safe_float(m.get("no_ask"))
-                or _safe_float(m.get("no_bid"))
-            )
-
-            # For finalized markets, result=yes means yes_price=1.0
-            result_str = str(m.get("result", "")).lower()
-            if status == "finalized" and not yes_price and not no_price:
-                if result_str == "yes":
-                    yes_price = 1.0
-                    no_price = 0.0
-                elif result_str == "no":
-                    yes_price = 0.0
-                    no_price = 1.0
-
-            if not no_price and yes_price:
-                no_price = 100 - yes_price if yes_price > 1 else 1.0 - yes_price
-
-            if not yes_price and not no_price:
-                continue
-
-            # Normalize from cents to 0-1 range
-            if yes_price > 1:
-                yes_price = yes_price / 100
-            if no_price > 1:
-                no_price = no_price / 100
-
-            volume = _safe_float(m.get("volume")) or _safe_float(m.get("volume_24h"))
-            expiry = m.get("close_time") or m.get("expiration_time")
-
-            contracts.append(MarketContract(
-                platform="kalshi",
-                title=title,
-                ticker=ticker,
-                yes_price=yes_price,
-                no_price=no_price,
-                volume=volume,
-                expiry=expiry,
-                category=m.get("category"),
-                raw=m,
-            ))
+        contracts.append(MarketContract(
+            platform="kalshi",
+            title=title,
+            ticker=ticker,
+            yes_price=yes_price,
+            no_price=no_price,
+            volume=volume,
+            expiry=expiry,
+            category=m.get("category"),
+            raw=m,
+        ))
 
     return contracts
 
 
-async def _search_polymarket(client: httpx.AsyncClient, query: str) -> list[MarketContract]:
-    """Search Polymarket via the Gamma API, filtering locally for relevance."""
-    contracts = []  # type: list[MarketContract]
-
-    # Fetch active markets sorted by volume (most liquid first)
-    resp = await client.get(
-        f"{POLYMARKET_GAMMA_API}/markets",
-        params={"limit": 100, "order": "volume24hr", "ascending": "false", "active": "true"},
-    )
-    if resp.status_code != 200:
-        return contracts
-
-    all_markets = resp.json()
-
-    # Filter by relevance locally
+async def _search_kalshi(client: httpx.AsyncClient, query: str) -> list[MarketContract]:
+    """Search Kalshi: match query against all series, fetch markets in parallel."""
+    # Step 1: Get all series and score them
+    all_series = await _get_kalshi_series(client)
     query_lower = query.lower()
     query_words = set(w for w in query_lower.split() if len(w) >= 2)
 
-    for m in all_markets:
+    scored = []
+    for s in all_series:
+        title = s.get("title", "")
+        ticker = s.get("ticker", "")
+        score = _score_series(query_lower, query_words, title, ticker)
+        if score >= 50:
+            scored.append((ticker, title, score))
+
+    scored.sort(key=lambda x: x[2], reverse=True)
+
+    # Step 2: Fetch markets for top matches IN PARALLEL (much faster)
+    # Limit to 25 series to keep API calls reasonable
+    top_series = scored[:25]
+
+    if not top_series:
+        return []
+
+    tasks = [
+        _fetch_series_markets(client, ticker, title)
+        for ticker, title, _ in top_series
+    ]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    contracts = []  # type: list[MarketContract]
+    for r in results:
+        if isinstance(r, list):
+            contracts.extend(r)
+
+    return contracts
+
+
+# ---------------------------------------------------------------------------
+# Polymarket
+# ---------------------------------------------------------------------------
+
+async def _search_polymarket(client: httpx.AsyncClient, query: str) -> list[MarketContract]:
+    """Search Polymarket: fetch active markets, filter locally."""
+    contracts = []  # type: list[MarketContract]
+
+    # Fetch active markets — multiple pages for broader coverage
+    all_raw = []  # type: list[dict]
+
+    # Page 1: by volume (most liquid)
+    try:
+        resp = await client.get(
+            f"{POLYMARKET_GAMMA_API}/markets",
+            params={"limit": 100, "order": "volume24hr", "ascending": "false", "active": "true"},
+        )
+        if resp.status_code == 200:
+            all_raw.extend(resp.json())
+    except Exception as e:
+        logger.warning("Polymarket fetch error: %s", e)
+
+    # Page 2: by liquidity (catches different markets)
+    try:
+        resp2 = await client.get(
+            f"{POLYMARKET_GAMMA_API}/markets",
+            params={"limit": 100, "order": "liquidity", "ascending": "false", "active": "true"},
+        )
+        if resp2.status_code == 200:
+            # Deduplicate by conditionId
+            seen = set(m.get("conditionId", "") for m in all_raw)
+            for m in resp2.json():
+                cid = m.get("conditionId", "")
+                if cid and cid not in seen:
+                    all_raw.append(m)
+                    seen.add(cid)
+    except Exception as e:
+        logger.warning("Polymarket fetch error (page 2): %s", e)
+
+    # Filter by relevance
+    query_lower = query.lower()
+    query_words = set(w for w in query_lower.split() if len(w) >= 2)
+
+    for m in all_raw:
         title = m.get("question", m.get("title", ""))
         title_lower = title.lower()
 
@@ -257,7 +320,9 @@ async def _search_polymarket(client: httpx.AsyncClient, query: str) -> list[Mark
             try:
                 prices = json.loads(outcome_prices)
                 yes_p = float(prices[0]) if prices else None
-                no_p = float(prices[1]) if len(prices) > 1 else (1.0 - yes_p if yes_p is not None else None)
+                no_p = float(prices[1]) if len(prices) > 1 else (
+                    1.0 - yes_p if yes_p is not None else None
+                )
             except (json.JSONDecodeError, ValueError, IndexError):
                 continue
         else:
@@ -282,6 +347,10 @@ async def _search_polymarket(client: httpx.AsyncClient, query: str) -> list[Mark
 
     return contracts
 
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
 def _safe_float(val: Any) -> float:
     if val is None:
