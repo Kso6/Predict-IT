@@ -445,7 +445,9 @@ class PredEdgeApp(App):
             from prededge.sentiment.scraper import scrape_headlines
             from prededge.sentiment.scorer import score_sentiment
 
-            headlines = await scrape_headlines(query)
+            # Scrape headlines using event title (not user query) so
+            # sentiment matches the actual market, not the search terms
+            headlines = await scrape_headlines(event_title)
             result = await score_sentiment(headlines, event_title)
             return result, headlines
 
