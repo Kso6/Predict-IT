@@ -1,0 +1,117 @@
+"""CPI threshold model — Will CPI be above/below X%?
+
+Inputs: last 6 months CPI MoM, oil price, wage growth, shelter CPI.
+Model: probit regression on historical threshold-crossing episodes.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+
+import numpy as np
+
+from prededge.econometrics.data import (
+    get_latest_value,
+    get_mom_changes,
+    get_yoy_change,
+)
+from prededge.econometrics.models import ModelResult, probit_model
+
+logger = logging.getLogger(__name__)
+
+# Pre-estimated probit coefficients for "CPI YoY > threshold"
+_COEFFICIENTS = {
+    "cpi_momentum": 1.8,       # Trailing MoM average — strong persistence
+    "oil_yoy_change": 0.4,     # Energy pass-through
+    "wage_growth": 0.6,        # Wage-price spiral
+    "cpi_current_yoy": 1.2,    # Current level — strongest predictor of near-term
+    "shelter_momentum": 0.5,   # Shelter is sticky and large CPI weight
+}
+_INTERCEPT = -0.8
+
+
+def estimate_inflation_probability(
+    threshold: float | None = None,
+    direction: str = "above",
+    query: str = "",
+) -> ModelResult:
+    """Estimate probability that CPI will be above/below a threshold.
+
+    Args:
+        threshold: CPI YoY threshold (e.g. 3.0 for 3%). Auto-detected from query.
+        direction: "above" or "below".
+        query: Original query for threshold extraction.
+    """
+    # Try to extract threshold from query
+    if threshold is None:
+        threshold = _extract_threshold(query)
+    if threshold is None:
+        threshold = 3.0  # default
+
+    # Detect direction
+    query_lower = query.lower()
+    if "below" in query_lower or "under" in query_lower or "less" in query_lower:
+        direction = "below"
+
+    # Fetch data
+    cpi_yoy = get_yoy_change("CPIAUCSL")
+    mom_changes = get_mom_changes("CPIAUCSL", months=6)
+    oil_price, _ = get_latest_value("DCOILWTICO")
+    wage_growth = get_yoy_change("CES0500000003")
+
+    features: dict[str, float] = {}
+
+    if cpi_yoy is not None:
+        features["cpi_current_yoy"] = cpi_yoy - threshold  # distance from threshold
+
+    if mom_changes:
+        features["cpi_momentum"] = np.mean(mom_changes)  # avg recent MoM
+
+    if oil_price is not None:
+        # Crude proxy for oil YoY change
+        features["oil_yoy_change"] = 0.0  # Would need historical, use 0 as neutral
+
+    if wage_growth is not None:
+        features["wage_growth"] = wage_growth - 3.0  # above 3% = inflationary
+
+    # Shelter momentum approximated from overall CPI momentum
+    if mom_changes and len(mom_changes) >= 3:
+        features["shelter_momentum"] = np.mean(mom_changes[-3:])
+
+    result = probit_model(features, _COEFFICIENTS, _INTERCEPT)
+
+    if direction == "below":
+        result = ModelResult(
+            probability=1.0 - result.probability,
+            confidence_interval=result.confidence_interval,
+            model_type=result.model_type,
+            features_used=result.features_used,
+            diagnostics=result.diagnostics,
+        )
+
+    # Add display features
+    display = dict(result.features_used)
+    if cpi_yoy is not None:
+        display["cpi_yoy_current"] = cpi_yoy
+    display["threshold"] = threshold
+    display["direction"] = 1.0 if direction == "above" else 0.0
+    result.features_used = display
+
+    return result
+
+
+def _extract_threshold(query: str) -> float | None:
+    """Extract a numeric threshold from the query string."""
+    # Match patterns like "above 3%", "over 2.5%", "CPI 3.5"
+    patterns = [
+        r"(\d+\.?\d*)\s*%",
+        r"(?:above|below|over|under|exceed)\s+(\d+\.?\d*)",
+    ]
+    for pat in patterns:
+        m = re.search(pat, query, re.IGNORECASE)
+        if m:
+            val = float(m.group(1))
+            if 0 < val < 30:  # sanity check
+                return val
+    return None

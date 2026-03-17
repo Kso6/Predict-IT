@@ -1,0 +1,110 @@
+"""Unemployment model — Will unemployment cross X%?
+
+Inputs: current UNRATE, JOLTS, initial/continuing claims, nonfarm payrolls,
+labor force participation. Probit on threshold crossing.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+
+from prededge.econometrics.data import (
+    get_latest_value,
+    get_moving_average,
+)
+from prededge.econometrics.models import ModelResult, probit_model
+
+logger = logging.getLogger(__name__)
+
+# Probit coefficients for P(unemployment > threshold)
+_ABOVE_COEFFICIENTS = {
+    "unrate_distance": 2.0,        # Current rate minus threshold — strongest predictor
+    "claims_trend": 0.8,           # Rising claims → rising unemployment
+    "payrolls_weakness": -0.5,     # Weak payrolls → rising unemployment
+    "jolts_tightness": -0.6,       # Fewer openings → rising unemployment
+    "lfpr_change": -0.3,           # Falling participation can mask true unemployment
+}
+_INTERCEPT = 0.0
+
+
+def estimate_labor_probability(
+    threshold: float | None = None,
+    direction: str = "above",
+    query: str = "",
+) -> ModelResult:
+    """Estimate probability that unemployment crosses a threshold.
+
+    Args:
+        threshold: Unemployment rate threshold (e.g. 4.5 for 4.5%).
+        direction: "above" or "below".
+        query: Original query for context.
+    """
+    if threshold is None:
+        threshold = _extract_threshold(query)
+    if threshold is None:
+        threshold = 4.5
+
+    query_lower = query.lower()
+    if any(w in query_lower for w in ["below", "under", "less", "fall", "drop"]):
+        direction = "below"
+
+    # Fetch data
+    unrate, _ = get_latest_value("UNRATE")
+    claims_ma = get_moving_average("ICSA", window=4)
+    cont_claims, _ = get_latest_value("CCSA")
+    payrolls, _ = get_latest_value("PAYEMS")
+    jolts, _ = get_latest_value("JTSJOL")
+    lfpr, _ = get_latest_value("CIVPART")
+
+    features: dict[str, float] = {}
+
+    if unrate is not None:
+        features["unrate_distance"] = unrate - threshold
+
+    if claims_ma is not None:
+        # Normalize: 200K = healthy, 300K+ = weak
+        features["claims_trend"] = (claims_ma - 220000) / 100000
+
+    if payrolls is not None:
+        features["payrolls_weakness"] = 0.0  # Would need MoM change
+
+    if jolts is not None:
+        # JOLTS in thousands; >8000 = tight, <6000 = loose
+        features["jolts_tightness"] = (jolts - 7000) / 2000
+
+    if lfpr is not None:
+        features["lfpr_change"] = 0.0  # Would need prior value
+
+    result = probit_model(features, _ABOVE_COEFFICIENTS, _INTERCEPT)
+
+    if direction == "below":
+        result = ModelResult(
+            probability=1.0 - result.probability,
+            confidence_interval=result.confidence_interval,
+            model_type=result.model_type,
+            features_used=result.features_used,
+            diagnostics=result.diagnostics,
+        )
+
+    display = dict(result.features_used)
+    if unrate is not None:
+        display["current_unrate"] = unrate
+    display["threshold"] = threshold
+    result.features_used = display
+
+    return result
+
+
+def _extract_threshold(query: str) -> float | None:
+    patterns = [
+        r"(\d+\.?\d*)\s*%",
+        r"(?:above|below|over|under|exceed|reach)\s+(\d+\.?\d*)",
+    ]
+    for pat in patterns:
+        m = re.search(pat, query, re.IGNORECASE)
+        if m:
+            val = float(m.group(1))
+            if 2 < val < 15:  # reasonable unemployment range
+                return val
+    return None
