@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -106,7 +107,7 @@ async def _get_kalshi_series(client: httpx.AsyncClient) -> list[dict]:
     now = datetime.now()
     if (_kalshi_series_cache is not None
             and _kalshi_series_cache_time is not None
-            and (now - _kalshi_series_cache_time).seconds < 600):
+            and (now - _kalshi_series_cache_time).total_seconds() < 600):
         return _kalshi_series_cache
 
     resp = await client.get(f"{KALSHI_API}/series", params={"limit": 10000})
@@ -127,46 +128,36 @@ def _score_series(query_lower: str, query_words: set, title: str, ticker: str) -
     title_lower = title.lower()
     ticker_lower = ticker.lower()
 
+    # Split into word sets for exact word-boundary matching
+    title_word_set = set(re.findall(r'[a-z0-9]+', title_lower))
+
     # Fuzzy full-query match against title
     fuzzy = fuzz.token_set_ratio(query_lower, title_lower)
 
-    # Count how many query words appear in title
-    title_word_hits = sum(1 for w in query_words if w in title_lower)
-
-    # Count how many query words appear in ticker (strong signal for abbreviations)
-    # Only count non-common words to avoid false matches on generic terms
-    ticker_hits = sum(
-        1 for w in query_words if w in ticker_lower and w not in _COMMON_WORDS
-    )
-
-    # Check partial word matches (e.g., "rate" matching "rates")
-    title_words = title_lower.split()
-    partial = any(
-        qw in tw or tw in qw
-        for qw in query_words
-        for tw in title_words
-        if len(qw) >= 3 and len(tw) >= 3
-    )
-
-    # Composite score — ADDITIVE so that multiple signals compound
-    # (max-based scoring created too many ties at 75)
-    score = fuzzy  # base: 0-100
+    # Count query words that appear as exact words in title (not substring)
+    title_word_hits = sum(1 for w in query_words if w in title_word_set)
 
     # Count distinctive (non-common) word hits in title
     distinctive_title_hits = sum(
-        1 for w in query_words if w in title_lower and w not in _COMMON_WORDS and len(w) >= 3
+        1 for w in query_words
+        if w in title_word_set and w not in _COMMON_WORDS and len(w) >= 3
     )
-    score += distinctive_title_hits * 25  # strong boost per distinctive word
 
-    # Ticker matches (abbreviations like "rba" in "kxrbadecision")
+    # Ticker matches — only non-common words (substring OK for tickers since
+    # they're concatenated abbreviations like "kxrbadecision")
+    ticker_hits = sum(
+        1 for w in query_words
+        if w in ticker_lower and w not in _COMMON_WORDS and len(w) >= 3
+    )
+
+    # Composite score — ADDITIVE so that multiple signals compound
+    score = fuzzy  # base: 0-100
+    score += distinctive_title_hits * 25  # strong boost per distinctive word
     score += ticker_hits * 30  # very strong boost per ticker match
 
-    # Common word hits in title (weak signal but still additive)
+    # Common word hits in title (weak signal)
     common_title_hits = title_word_hits - distinctive_title_hits
     score += common_title_hits * 3
-
-    if partial:
-        score += 5
 
     return score
 
@@ -333,20 +324,31 @@ async def _search_polymarket(client: httpx.AsyncClient, query: str) -> list[Mark
     for m in all_raw:
         title = m.get("question", m.get("title", ""))
         title_lower = title.lower()
+        # Split title into individual words for exact word boundary matching.
+        # This prevents "fed" from matching "FalleN" as a substring.
+        title_words = set(re.findall(r'[a-z0-9]+', title_lower))
 
         fuzzy_score = fuzz.token_set_ratio(query_lower, title_lower)
-        word_overlap = sum(1 for w in query_words if len(w) >= 2 and w in title_lower)
+        word_overlap = sum(
+            1 for w in query_words
+            if len(w) >= 2 and w not in _COMMON_WORDS and w in title_words
+        )
 
-        # A distinctive word is 3+ chars and NOT a common English word
-        # 3-char threshold catches acronyms like "rba", "fed", "btc", "gdp"
+        # A distinctive word is 3+ chars, NOT a common English word, and
+        # must appear as an exact word in the title (not just a substring).
+        # This catches acronyms like "rba", "fed", "btc", "gdp" without
+        # false-matching names like "FalleN".
         has_distinctive = any(
-            w in title_lower
+            w in title_words
             for w in query_words
             if len(w) >= 3 and w not in _COMMON_WORDS
         )
 
-        # Keep only if: fuzzy >= 50, OR 2+ word overlap, OR distinctive word match
+        # Keep only if: (fuzzy >= 50 AND has a distinctive word), OR
+        # 2+ word overlap, OR distinctive word match
         if fuzzy_score < 50 and word_overlap < 2 and not has_distinctive:
+            continue
+        if fuzzy_score >= 50 and not has_distinctive and word_overlap < 2:
             continue
 
         # Extract prices

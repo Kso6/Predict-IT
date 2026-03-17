@@ -119,8 +119,22 @@ def match_markets(
 
     # Sort by relevance to the original query, then by cross-platform match
     if query:
+        q_lower = query.lower()
+        q_words = set(q_lower.split())
+
         def _relevance(e: MatchedEvent) -> float:
-            return fuzz.token_set_ratio(query.lower(), e.title.lower())
+            t_lower = e.title.lower()
+            t_words = set(re.findall(r'[a-z0-9]+', t_lower))
+            # Use token_sort_ratio (stricter than token_set_ratio)
+            fuzzy = fuzz.token_sort_ratio(q_lower, t_lower)
+            # Count distinctive word matches (exact word boundary)
+            distinctive = sum(
+                1 for w in q_words
+                if len(w) >= 3 and w not in _COMMON_WORDS and w in t_words
+            )
+            # Boost score for each distinctive word match; markets with
+            # 2+ distinctive hits rank much higher than single-token flukes.
+            return fuzzy + distinctive * 25
 
         matched_events.sort(
             key=lambda e: (-_relevance(e), not e.has_both, -e.match_score)
@@ -152,13 +166,19 @@ def _filter_relevant(
     """Filter contracts to only those relevant to the user's query.
 
     A contract is kept when ANY of these conditions is met:
-      1. fuzzy_score >= 50
-      2. word_overlap >= 2 (at least 2 query words appear in the title)
-      3. A distinctive word match — a query word that is 4+ chars AND is
-         NOT a common English word appears in the title.
+      1. fuzzy_score >= 50 AND at least 1 distinctive word matches as an
+         exact word in the title (prevents fuzzy-only false positives)
+      2. word_overlap >= 2 (at least 2 query words appear as exact words
+         in the title)
+      3. A distinctive word match — a query word that is 3+ chars AND is
+         NOT a common English word appears as an exact word in the title.
+
+    Word matching uses exact word boundaries — "fed" matches "fed" but NOT
+    "fallen" or "federal" (use the full word for those).
 
     This prevents returning completely unrelated markets (e.g., Spotify price
-    increase when the user searched for "RBA increase rates in march").
+    increase when the user searched for "RBA increase rates in march", or
+    CS:GO esports markets when searching for "fed rate cut june").
     """
     query_lower = query.lower()
     query_words = set(query_lower.split())
@@ -166,27 +186,37 @@ def _filter_relevant(
     relevant = []
     for c in contracts:
         title_lower = c.title.lower()
+        # Split title into individual words for exact word boundary matching
+        title_words = set(re.findall(r'[a-z0-9]+', title_lower))
 
-        # Condition 1: fuzzy similarity
+        # Compute distinctive word matches (exact word boundary)
+        distinctive_matches = sum(
+            1 for w in query_words
+            if len(w) >= 3 and w not in _COMMON_WORDS and w in title_words
+        )
+
+        # Condition 1: fuzzy similarity — but ONLY if at least 1 distinctive
+        # word actually appears as a whole word in the title.  This prevents
+        # high fuzzy scores from letting through completely unrelated markets.
         fuzzy_score = fuzz.token_set_ratio(query_lower, title_lower)
-        if fuzzy_score >= threshold:
+        if fuzzy_score >= threshold and distinctive_matches >= 1:
             relevant.append(c)
             continue
 
-        # Condition 2: at least 2 query words appear in the title
-        word_overlap = sum(1 for w in query_words if len(w) >= 2 and w in title_lower)
+        # Condition 2: at least 2 NON-COMMON query words appear as exact words
+        # Excludes "will", "in", "be" etc. which appear in almost every market title
+        word_overlap = sum(
+            1 for w in query_words
+            if len(w) >= 2 and w not in _COMMON_WORDS and w in title_words
+        )
         if word_overlap >= 2:
             relevant.append(c)
             continue
 
-        # Condition 3: a distinctive (non-common, 3+ char) query word in the title
-        # 3-char threshold catches acronyms like "rba", "fed", "btc", "gdp"
-        has_distinctive = any(
-            w in title_lower
-            for w in query_words
-            if len(w) >= 3 and w not in _COMMON_WORDS
-        )
-        if has_distinctive:
+        # Condition 3: a distinctive (non-common, 3+ char) query word in the
+        # title — must be an exact word, not a substring.
+        # "fed" matches "fed" but NOT "fallen" or "FalleN".
+        if distinctive_matches >= 1:
             relevant.append(c)
             continue
 
