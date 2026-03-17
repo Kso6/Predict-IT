@@ -9,6 +9,7 @@ from typing import Any
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
+from textual.events import Key
 from textual.widgets import Footer, Header, Input, Label, Static
 
 from prededge.config import config
@@ -28,18 +29,6 @@ from prededge.market.matcher import MatchedEvent, match_markets
 logger = logging.getLogger(__name__)
 
 
-class ResultsPanel(Static):
-    """Container for analysis results."""
-
-    DEFAULT_CSS = """
-    ResultsPanel {
-        width: 100%;
-        height: auto;
-        padding: 0;
-    }
-    """
-
-
 class PredEdgeApp(App):
     """PredEdge — Prediction Market Decision Support Terminal."""
 
@@ -48,66 +37,101 @@ class PredEdgeApp(App):
 
     CSS = """
     Screen {
-        layout: vertical;
+        background: #0a0a14;
     }
+
+    Header {
+        background: #0d1b2a;
+        color: #00d4ff;
+        text-style: bold;
+    }
+
     #main-container {
         width: 100%;
         height: 1fr;
         overflow-y: auto;
         padding: 1 2;
+        background: #0a0a14;
     }
+
     #query-input {
         dock: bottom;
         width: 100%;
-        margin: 1 2;
+        margin: 0 2 1 2;
+        background: #1a1a2e;
+        color: #ffffff;
+        border: heavy #00d4ff;
     }
+
+    #query-input:focus {
+        border: heavy #00ff88;
+    }
+
     #status-bar {
         dock: bottom;
         width: 100%;
         height: 1;
         padding: 0 2;
-        background: $boost;
-        color: $text-muted;
+        background: #1a1a2e;
+        color: #ffaa00;
+        text-style: bold;
     }
+
     .prices-row {
         width: 100%;
         height: auto;
         margin: 1 0;
     }
+
     .edge-section {
         width: 100%;
         height: auto;
-        border: solid $success;
-        padding: 1 2;
+        border: heavy #00ff88;
+        padding: 1 1;
         margin: 1 0;
+        background: #0d1b2a;
     }
+
     .edge-title {
         text-style: bold;
-        color: $success;
+        color: #00ff88;
+        margin-bottom: 1;
     }
+
     #welcome-message {
         width: 100%;
         height: auto;
-        padding: 2 4;
-        text-align: center;
+        padding: 3 6;
+        margin: 2 0;
+        background: #0d1b2a;
+        border: heavy #00d4ff;
     }
+
     #welcome-title {
         text-style: bold;
         text-align: center;
-        color: $accent;
+        color: #00d4ff;
     }
-    .market-select {
+
+    .scan-result {
         width: 100%;
         padding: 1 2;
         margin: 0 0 1 0;
+        background: #1a1a2e;
+        border-left: heavy #00ff88;
     }
-    .market-option {
+
+    .scan-result-no-arb {
         width: 100%;
-        padding: 0 2;
-        height: 3;
+        padding: 1 2;
+        margin: 0 0 1 0;
+        background: #1a1a2e;
+        border-left: heavy #555555;
     }
-    .market-option:hover {
-        background: $boost;
+
+    Footer {
+        background: #0d1b2a;
+        color: #ffaa00;
     }
     """
 
@@ -129,28 +153,53 @@ class PredEdgeApp(App):
         self.watch_mode = watch_mode
         self.scan_mode = scan_mode
         self._watch_task: asyncio.Task | None = None
+        self._last_query: str = ""
 
     def compose(self) -> ComposeResult:
         yield Header()
         yield ScrollableContainer(
             Static(
-                "[bold]PredEdge[/bold] \u2014 Prediction Market Decision Support Terminal\n\n"
-                "Enter an event query below to find edge opportunities.\n"
-                "Examples: \"Fed rate cut June\", \"CPI above 3%\", \"S&P 6000 December\"\n",
+                "\n"
+                "  [bold #00d4ff]\u2588\u2588\u2588 PredEdge[/bold #00d4ff] [#888888]\u2014 Prediction Market Decision Support Terminal[/#888888]\n"
+                "\n"
+                "  [#cccccc]Enter an event query below to analyze edge opportunities.[/#cccccc]\n"
+                "\n"
+                "  [#ffaa00]Examples:[/#ffaa00]\n"
+                '  [#888888]\u2502[/#888888] [#ffffff]Fed rate cut June[/#ffffff]         [#555555]\u2500 macro/rates analysis[/#555555]\n'
+                '  [#888888]\u2502[/#888888] [#ffffff]CPI above 3%[/#ffffff]              [#555555]\u2500 inflation model[/#555555]\n'
+                '  [#888888]\u2502[/#888888] [#ffffff]unemployment above 4.5[/#ffffff]    [#555555]\u2500 labor model[/#555555]\n'
+                '  [#888888]\u2502[/#888888] [#ffffff]bitcoin 100k[/#ffffff]              [#555555]\u2500 equities/crypto[/#555555]\n'
+                '  [#888888]\u2502[/#888888] [#ffffff]S&P 6000 December[/#ffffff]         [#555555]\u2500 index level[/#555555]\n'
+                "\n"
+                "  [#555555]Ctrl+R: Refresh  \u2502  Ctrl+Q: Quit  \u2502  Esc: Clear[/#555555]\n",
                 id="welcome-message",
             ),
             id="main-container",
         )
-        yield Static("Ready. Enter a query to begin.", id="status-bar")
+        yield Static("\u25cf Ready \u2014 enter a query to begin", id="status-bar")
         yield Input(placeholder="Enter event query (e.g. 'Fed rate cut June')...", id="query-input")
         yield Footer()
 
+    def on_key(self, event: Key) -> None:
+        """Ensure all typing keys (including space) go to the input widget."""
+        input_widget = self.query_one("#query-input", Input)
+        if self.focused is not input_widget:
+            # Redirect focus to input so space and other keys work
+            input_widget.focus()
+            # Stop the event from being handled by ScrollableContainer (page down on space)
+            if event.key == "space":
+                event.stop()
+                event.prevent_default()
+
     async def on_mount(self) -> None:
+        # Focus the input on start
+        self.query_one("#query-input", Input).focus()
+
         if self.scan_mode:
-            self._set_status("Running arbitrage scan...")
+            self._set_status("\u25b6 Running arbitrage scan...")
             asyncio.create_task(self._run_scan())
         elif self.initial_query:
-            self._set_status(f"Searching: {self.initial_query}")
+            self._set_status(f"\u25b6 Searching: {self.initial_query}")
             asyncio.create_task(self._run_query(self.initial_query))
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -161,49 +210,48 @@ class PredEdgeApp(App):
         # Clear input
         input_widget = self.query_one("#query-input", Input)
         input_widget.value = ""
+        self._last_query = query
 
-        self._set_status(f"Searching: {query}")
+        self._set_status(f"\u25b6 Searching: {query}")
         await self._run_query(query)
 
     async def _run_query(self, query: str) -> None:
         """Full analysis pipeline for a query."""
+        self._last_query = query
         container = self.query_one("#main-container", ScrollableContainer)
 
         # Clear previous results
         for child in list(container.children):
-            if child.id != "welcome-message":
-                child.remove()
-        # Remove welcome message
-        try:
-            welcome = self.query_one("#welcome-message")
-            welcome.remove()
-        except Exception:
-            pass
+            child.remove()
 
         # Step 1: Search markets
-        self._set_status("Searching markets...")
+        self._set_status("\u25b6 Searching markets on Kalshi & Polymarket...")
         try:
             contracts = await search_markets(query)
         except Exception as e:
-            await container.mount(Label(f"[red]Market search error: {e}[/red]"))
-            self._set_status("Error searching markets.")
+            await container.mount(Label(f"[bold #ff4444]\u2716 Market search error: {e}[/bold #ff4444]"))
+            self._set_status("\u2716 Error searching markets")
             return
 
         if not contracts:
-            await container.mount(Label("[yellow]No markets found for this query.[/yellow]"))
-            self._set_status("No markets found.")
+            await container.mount(
+                Label("[bold #ffaa00]\u26a0 No markets found for this query. Try different keywords.[/bold #ffaa00]")
+            )
+            self._set_status("\u26a0 No markets found")
             return
 
         # Step 2: Match across platforms
         matched = match_markets(contracts)
         if not matched:
-            await container.mount(Label("[yellow]No matchable events found.[/yellow]"))
-            self._set_status("No events matched.")
+            await container.mount(
+                Label("[bold #ffaa00]\u26a0 No matchable events found across platforms.[/bold #ffaa00]")
+            )
+            self._set_status("\u26a0 No events matched")
             return
 
         # Use the best match (first result)
         event = matched[0]
-        self._set_status(f"Analyzing: {event.title}")
+        self._set_status(f"\u25b6 Analyzing: {event.title}")
 
         # Step 3: Detect category and run model
         category = config.detect_category(query)
@@ -256,7 +304,7 @@ class PredEdgeApp(App):
             await prices_row.mount(poly_card)
 
         # Run econometric model
-        self._set_status("Running econometric model...")
+        self._set_status("\u25b6 Running econometric model...")
         model_result = await self._run_model(category, query)
 
         model_card = ModelCard(
@@ -269,7 +317,7 @@ class PredEdgeApp(App):
         # Edge section
         edge_section = Vertical(classes="edge-section")
         await container.mount(edge_section)
-        await edge_section.mount(Label("EDGE", classes="edge-title"))
+        await edge_section.mount(Label("\u2588 EDGE ANALYSIS", classes="edge-title"))
 
         if event.kalshi:
             kalshi_edge = model_result.probability - event.kalshi.yes_price
@@ -287,7 +335,7 @@ class PredEdgeApp(App):
             await edge_section.mount(ArbAlert(has_arb=False))
 
         # Sentiment
-        self._set_status("Analyzing sentiment...")
+        self._set_status("\u25b6 Analyzing sentiment via LLM...")
         sentiment = await self._run_sentiment(query, event.title)
 
         sentiment_panel = SentimentPanel(
@@ -302,7 +350,7 @@ class PredEdgeApp(App):
         inputs_panel = ModelInputsPanel(features=model_result.features_used)
         await container.mount(inputs_panel)
 
-        self._set_status(f"Analysis complete: {event.title}")
+        self._set_status(f"\u2714 Analysis complete: {event.title}")
 
     async def _run_model(self, category: str, query: str) -> Any:
         """Run the appropriate econometric model."""
@@ -367,28 +415,26 @@ class PredEdgeApp(App):
         """Refresh prices periodically in watch mode."""
         while True:
             await asyncio.sleep(config.watch_interval)
-            self._set_status(f"Refreshing: {query}")
+            self._set_status(f"\u25b6 Refreshing: {query}")
             try:
                 await self._run_query(query)
             except Exception as e:
                 logger.error("Watch refresh error: %s", e)
-                self._set_status(f"Refresh error: {e}")
+                self._set_status(f"\u2716 Refresh error: {e}")
 
     async def _run_scan(self) -> None:
         """Scan all active markets for arbitrage opportunities."""
         container = self.query_one("#main-container", ScrollableContainer)
 
-        # Remove welcome
-        try:
-            welcome = self.query_one("#welcome-message")
-            welcome.remove()
-        except Exception:
-            pass
+        # Clear
+        for child in list(container.children):
+            child.remove()
 
-        await container.mount(Label("[bold]Arbitrage Scanner[/bold]\n"))
-        self._set_status("Scanning markets for arbitrage...")
+        await container.mount(
+            Label("[bold #00d4ff]\u2588\u2588\u2588 ARBITRAGE SCANNER[/bold #00d4ff]\n")
+        )
+        self._set_status("\u25b6 Scanning markets for cross-platform arbitrage...")
 
-        # Search broad terms to get market coverage
         scan_queries = [
             "federal reserve",
             "inflation CPI",
@@ -403,7 +449,7 @@ class PredEdgeApp(App):
         all_arbs: list[ArbOpportunity] = []
 
         for i, q in enumerate(scan_queries):
-            self._set_status(f"Scanning ({i + 1}/{len(scan_queries)}): {q}")
+            self._set_status(f"\u25b6 Scanning ({i + 1}/{len(scan_queries)}): {q}")
             try:
                 contracts = await search_markets(q)
                 matched = match_markets(contracts)
@@ -418,14 +464,20 @@ class PredEdgeApp(App):
         all_arbs.sort(key=lambda a: a.guaranteed_profit, reverse=True)
 
         if all_arbs:
-            await container.mount(Label(f"[green]Found {len(all_arbs)} arbitrage opportunities:[/green]\n"))
+            await container.mount(
+                Label(f"[bold #00ff88]\u2714 Found {len(all_arbs)} arbitrage opportunities:[/bold #00ff88]\n")
+            )
             for arb in all_arbs:
-                await container.mount(Label(f"  {arb.event_title}"))
-                await container.mount(Label(f"    {arb.description}\n"))
+                panel = Vertical(classes="scan-result")
+                await container.mount(panel)
+                await panel.mount(Label(f"[bold #ffffff]{arb.event_title}[/bold #ffffff]"))
+                await panel.mount(Label(f"[#00ff88]{arb.description}[/#00ff88]"))
         else:
-            await container.mount(Label("[yellow]No arbitrage opportunities found above threshold.[/yellow]"))
+            await container.mount(
+                Label("[bold #ffaa00]\u26a0 No arbitrage opportunities found above threshold.[/bold #ffaa00]")
+            )
 
-        self._set_status(f"Scan complete. {len(all_arbs)} opportunities found.")
+        self._set_status(f"\u2714 Scan complete \u2014 {len(all_arbs)} opportunities found")
 
     def _set_status(self, text: str) -> None:
         try:
@@ -435,21 +487,23 @@ class PredEdgeApp(App):
             pass
 
     def action_refresh(self) -> None:
-        """Refresh the current query."""
-        input_widget = self.query_one("#query-input", Input)
-        if input_widget.value:
-            asyncio.create_task(self._run_query(input_widget.value))
+        """Refresh the last query."""
+        if self._last_query:
+            asyncio.create_task(self._run_query(self._last_query))
 
     def action_clear(self) -> None:
-        """Clear results."""
+        """Clear results and show welcome screen."""
         container = self.query_one("#main-container", ScrollableContainer)
         for child in list(container.children):
             child.remove()
         container.mount(
             Static(
-                "[bold]PredEdge[/bold] \u2014 Prediction Market Decision Support Terminal\n\n"
-                "Enter an event query below to find edge opportunities.\n",
+                "\n"
+                "  [bold #00d4ff]\u2588\u2588\u2588 PredEdge[/bold #00d4ff] [#888888]\u2014 Prediction Market Decision Support Terminal[/#888888]\n"
+                "\n"
+                "  [#cccccc]Enter an event query below to analyze edge opportunities.[/#cccccc]\n",
                 id="welcome-message",
             )
         )
-        self._set_status("Ready.")
+        self._set_status("\u25cf Ready \u2014 enter a query to begin")
+        self.query_one("#query-input", Input).focus()

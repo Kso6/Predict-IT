@@ -95,11 +95,30 @@ def estimate_garch_volatility(
 
 
 def _fallback_vol(returns: pd.Series, days_to_expiry: int) -> VolatilityEstimate:
-    """Simple historical volatility fallback."""
+    """Simple historical volatility fallback. Uses VIX if returns are sparse."""
     if returns.empty or len(returns) < 2:
+        # Try to use VIX as real-data fallback instead of hardcoded 0.18
+        try:
+            from prededge.econometrics.data import get_latest_value
+            vix, _ = get_latest_value("VIXCLS")
+            if vix is not None:
+                annual_vol = vix / 100
+                return VolatilityEstimate(
+                    current_vol=annual_vol,
+                    forecast_vol=annual_vol,
+                    vol_ratio=1.0,
+                    days_to_expiry=days_to_expiry,
+                    persistence=0.9,
+                    edge_decay_factor=_compute_edge_decay(0.9, days_to_expiry),
+                )
+        except Exception:
+            pass
+
+        # Absolute last resort — VIX unavailable and no returns
+        logger.warning("No return data and VIX unavailable — using 20%% vol estimate")
         return VolatilityEstimate(
-            current_vol=0.18,
-            forecast_vol=0.18,
+            current_vol=0.20,
+            forecast_vol=0.20,
             vol_ratio=1.0,
             days_to_expiry=days_to_expiry,
             persistence=0.9,

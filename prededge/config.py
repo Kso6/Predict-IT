@@ -18,7 +18,7 @@ class Config:
     """Application configuration loaded from environment."""
 
     fred_api_key: str = ""
-    anthropic_api_key: str = ""
+    openai_api_key: str = ""
     ollama_model: str = ""
     ollama_url: str = "http://localhost:11434"
     watch_interval: int = 60  # seconds
@@ -76,13 +76,13 @@ class Config:
 
     def __post_init__(self) -> None:
         self.fred_api_key = os.getenv("FRED_API_KEY", self.fred_api_key)
-        self.anthropic_api_key = os.getenv("ANTHROPIC_API_KEY", self.anthropic_api_key)
+        self.openai_api_key = os.getenv("OPENAI_API_KEY", self.openai_api_key)
         self.ollama_model = os.getenv("OLLAMA_MODEL", self.ollama_model)
         self.ollama_url = os.getenv("OLLAMA_URL", self.ollama_url)
 
     @property
     def has_llm(self) -> bool:
-        return bool(self.anthropic_api_key or self.ollama_model)
+        return bool(self.openai_api_key or self.ollama_model)
 
     @property
     def has_fred(self) -> bool:

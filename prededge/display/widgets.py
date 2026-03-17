@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.reactive import reactive
 from textual.widget import Widget
 from textual.widgets import Label, Static
 
@@ -16,24 +15,30 @@ class PriceCard(Static):
     PriceCard {
         width: 1fr;
         height: auto;
-        border: solid $accent;
+        min-height: 7;
+        border: heavy $accent;
         padding: 1 2;
         margin: 0 1;
+        background: #1a1a2e;
     }
     PriceCard .card-title {
         text-style: bold;
-        color: $text;
+        color: #00d4ff;
         text-align: center;
         width: 100%;
+        margin-bottom: 1;
     }
     PriceCard .price-yes {
-        color: $success;
+        color: #00ff88;
+        text-style: bold;
     }
     PriceCard .price-no {
-        color: $error;
+        color: #ff4444;
+        text-style: bold;
     }
     PriceCard .volume {
-        color: $text-muted;
+        color: #888888;
+        margin-top: 1;
     }
     """
 
@@ -52,17 +57,16 @@ class PriceCard(Static):
         self.volume = volume
 
     def compose(self) -> ComposeResult:
-        yield Label(self.platform.upper(), classes="card-title")
-        yield Label(f"Yes: ${self.yes_price:.2f}", classes="price-yes")
-        yield Label(f"No:  ${self.no_price:.2f}", classes="price-no")
-        vol_str = self._format_volume(self.volume) if self.volume else "N/A"
-        yield Label(f"Volume: {vol_str}", classes="volume")
+        yield Label(f"\u2588\u2588 {self.platform.upper()} \u2588\u2588", classes="card-title")
+        yield Label(f"  YES  ${self.yes_price:.2f}  ({self.yes_price * 100:.0f}\u00a2)", classes="price-yes")
+        yield Label(f"  NO   ${self.no_price:.2f}  ({self.no_price * 100:.0f}\u00a2)", classes="price-no")
+        vol_str = self._format_volume(self.volume) if self.volume else "---"
+        yield Label(f"  Vol: {vol_str}", classes="volume")
 
     def update_prices(self, yes: float, no: float, volume: float | None = None) -> None:
         self.yes_price = yes
         self.no_price = no
         self.volume = volume
-        # Re-render by refreshing
         self.refresh()
 
     @staticmethod
@@ -81,19 +85,29 @@ class ModelCard(Static):
     ModelCard {
         width: 1fr;
         height: auto;
-        border: solid $warning;
+        min-height: 7;
+        border: heavy #ffaa00;
         padding: 1 2;
         margin: 0 1;
+        background: #1a1a2e;
     }
     ModelCard .card-title {
         text-style: bold;
-        color: $warning;
+        color: #ffaa00;
         text-align: center;
         width: 100%;
+        margin-bottom: 1;
     }
     ModelCard .fair-value {
-        color: $warning;
+        color: #ffffff;
         text-style: bold;
+    }
+    ModelCard .confidence {
+        color: #bbbbbb;
+    }
+    ModelCard .model-type {
+        color: #888888;
+        margin-top: 1;
     }
     """
 
@@ -110,11 +124,12 @@ class ModelCard(Static):
         self.model_type = model_type
 
     def compose(self) -> ComposeResult:
-        yield Label("YOUR MODEL", classes="card-title")
-        yield Label(f"Fair Value: {self.probability:.2f}", classes="fair-value")
-        yield Label(f"Confidence: \u00b1{self.confidence:.2f}")
+        yield Label("\u2588\u2588 YOUR MODEL \u2588\u2588", classes="card-title")
+        pct = self.probability * 100
+        yield Label(f"  Fair Value: {pct:.1f}%  (${self.probability:.2f})", classes="fair-value")
+        yield Label(f"  CI: \u00b1{self.confidence * 100:.1f}%", classes="confidence")
         if self.model_type:
-            yield Label(f"Type: {self.model_type}")
+            yield Label(f"  Model: {self.model_type}", classes="model-type")
 
 
 class EdgeMeter(Static):
@@ -123,18 +138,20 @@ class EdgeMeter(Static):
     DEFAULT_CSS = """
     EdgeMeter {
         width: 100%;
-        height: auto;
-        padding: 0 2;
-        margin: 0 0;
+        height: 3;
+        padding: 0 1;
+        margin: 0;
     }
     EdgeMeter .edge-positive {
-        color: $success;
+        color: #00ff88;
+        text-style: bold;
     }
     EdgeMeter .edge-negative {
-        color: $error;
+        color: #ff4444;
+        text-style: bold;
     }
     EdgeMeter .edge-neutral {
-        color: $text-muted;
+        color: #666666;
     }
     """
 
@@ -150,7 +167,12 @@ class EdgeMeter(Static):
 
     def compose(self) -> ComposeResult:
         edge_cents = self.edge * 100
-        direction = "buy YES" if self.edge > 0 else "buy NO" if self.edge < 0 else "neutral"
+        if self.edge > 0:
+            direction = "BUY YES \u25b2"
+        elif self.edge < 0:
+            direction = "BUY NO \u25bc"
+        else:
+            direction = "NEUTRAL \u25cf"
         bar = self._make_bar(abs(self.edge))
 
         if self.edge > 0.02:
@@ -161,13 +183,13 @@ class EdgeMeter(Static):
             css_class = "edge-neutral"
 
         sign = "+" if self.edge > 0 else ""
-        text = f"{self.platform:12s} {sign}{edge_cents:.0f}\u00a2 edge ({direction})  {bar}"
+        text = f"  {self.platform:12s}  {sign}{edge_cents:5.1f}\u00a2  {direction:14s}  {bar}"
         yield Label(text, classes=css_class)
 
     @staticmethod
     def _make_bar(magnitude: float) -> str:
-        filled = min(10, int(magnitude * 50))
-        empty = 10 - filled
+        filled = min(20, int(magnitude * 100))
+        empty = 20 - filled
         return "\u2588" * filled + "\u2591" * empty
 
 
@@ -179,14 +201,16 @@ class ArbAlert(Static):
         width: 100%;
         height: auto;
         padding: 1 2;
-        background: $boost;
+        margin-top: 1;
     }
     ArbAlert .arb-yes {
-        color: $success;
+        color: #00ff88;
         text-style: bold;
+        background: #003322;
+        padding: 0 2;
     }
     ArbAlert .arb-no {
-        color: $text-muted;
+        color: #555555;
     }
     """
 
@@ -197,9 +221,9 @@ class ArbAlert(Static):
 
     def compose(self) -> ComposeResult:
         if self.has_arb:
-            yield Label(f"Arb:     {self.arb_text}", classes="arb-yes")
+            yield Label(f"  \u26a0 ARB DETECTED: {self.arb_text}", classes="arb-yes")
         else:
-            yield Label("Arb:     No cross-platform arbitrage detected", classes="arb-no")
+            yield Label("  \u2500 No cross-platform arbitrage detected", classes="arb-no")
 
 
 class SentimentPanel(Static):
@@ -210,20 +234,33 @@ class SentimentPanel(Static):
         width: 100%;
         height: auto;
         padding: 1 2;
-        border: solid $primary;
+        margin: 1 0;
+        border: heavy #bb66ff;
+        background: #1a1a2e;
     }
     SentimentPanel .section-title {
         text-style: bold;
-        color: $primary;
+        color: #bb66ff;
+        margin-bottom: 1;
     }
     SentimentPanel .score-positive {
-        color: $success;
+        color: #00ff88;
+        text-style: bold;
     }
     SentimentPanel .score-negative {
-        color: $error;
+        color: #ff4444;
+        text-style: bold;
     }
     SentimentPanel .score-neutral {
-        color: $text-muted;
+        color: #888888;
+    }
+    SentimentPanel .rationale {
+        color: #cccccc;
+        margin-top: 1;
+    }
+    SentimentPanel .source-label {
+        color: #666666;
+        margin-top: 1;
     }
     """
 
@@ -243,31 +280,43 @@ class SentimentPanel(Static):
 
     def compose(self) -> ComposeResult:
         yield Label(
-            f"SENTIMENT (last 24h, {self.headline_count} headlines)",
+            f"\u2588 SENTIMENT  \u2502  {self.headline_count} headlines  \u2502  via {self.source}",
             classes="section-title",
         )
 
         if self.source == "n/a":
-            yield Label("Score: N/A (no LLM configured)", classes="score-neutral")
+            yield Label("  Score: N/A (no LLM configured)", classes="score-neutral")
         else:
             if self.score > 0.1:
-                label = "bullish"
+                label = "BULLISH"
                 css_class = "score-positive"
             elif self.score < -0.1:
-                label = "bearish"
+                label = "BEARISH"
                 css_class = "score-negative"
             else:
-                label = "neutral"
+                label = "NEUTRAL"
                 css_class = "score-neutral"
 
-            intensity = "strongly" if abs(self.score) > 0.5 else "mildly" if abs(self.score) > 0.15 else "slightly"
+            intensity = "STRONGLY" if abs(self.score) > 0.5 else "MILDLY" if abs(self.score) > 0.15 else "SLIGHTLY"
+            bar = self._score_bar(self.score)
             yield Label(
-                f"Score: {self.score:+.2f} ({intensity} {label})",
+                f"  {self.score:+.2f}  {intensity} {label}  {bar}",
                 classes=css_class,
             )
 
         if self.rationale:
-            yield Label(f'"{self.rationale}"')
+            yield Label(f'  \u201c{self.rationale}\u201d', classes="rationale")
+
+    @staticmethod
+    def _score_bar(score: float) -> str:
+        """Visual bar from -1 to +1."""
+        # 21 chars wide, center at position 10
+        pos = int((score + 1) / 2 * 20)
+        pos = max(0, min(20, pos))
+        bar = list("\u2500" * 21)
+        bar[10] = "\u2502"  # center mark
+        bar[pos] = "\u25c6"  # diamond at score position
+        return "[-" + "".join(bar) + "+]"
 
 
 class ModelInputsPanel(Static):
@@ -278,13 +327,18 @@ class ModelInputsPanel(Static):
         width: 100%;
         height: auto;
         padding: 1 2;
-        border: solid $accent;
+        margin: 1 0;
+        border: heavy #4488ff;
+        background: #1a1a2e;
     }
     ModelInputsPanel .section-title {
         text-style: bold;
+        color: #4488ff;
+        margin-bottom: 1;
     }
     ModelInputsPanel .inputs-row {
         width: 100%;
+        color: #cccccc;
     }
     """
 
@@ -293,9 +347,9 @@ class ModelInputsPanel(Static):
         self.features = features or {}
 
     def compose(self) -> ComposeResult:
-        yield Label("MODEL INPUTS", classes="section-title")
+        yield Label("\u2588 MODEL INPUTS", classes="section-title")
         if not self.features:
-            yield Label("No model inputs available.")
+            yield Label("  No model inputs available.", classes="inputs-row")
             return
 
         # Format features into rows of 3
@@ -317,7 +371,7 @@ class ModelInputsPanel(Static):
         # Display in rows of 3
         for i in range(0, len(row_items), 3):
             chunk = row_items[i : i + 3]
-            yield Label(" \u2502 ".join(chunk), classes="inputs-row")
+            yield Label("  " + "  \u2502  ".join(chunk), classes="inputs-row")
 
 
 class EventHeader(Static):
@@ -328,8 +382,16 @@ class EventHeader(Static):
         width: 100%;
         height: auto;
         padding: 1 2;
-        background: $boost;
+        margin: 0 0 1 0;
+        background: #0d1b2a;
+        border-bottom: heavy #00d4ff;
+    }
+    EventHeader .event-title {
+        color: #ffffff;
         text-style: bold;
+    }
+    EventHeader .event-meta {
+        color: #00d4ff;
     }
     """
 
@@ -340,11 +402,11 @@ class EventHeader(Static):
         self.expiry = expiry
 
     def compose(self) -> ComposeResult:
-        yield Label(f"Event: {self.title}")
+        yield Label(f"  \u25b6 {self.title}", classes="event-title")
         meta_parts = []
         if self.category:
-            meta_parts.append(f"Category: {self.category.replace('_', ' ').title()}")
+            meta_parts.append(f"Category: {self.category.replace('_', ' ').upper()}")
         if self.expiry:
             meta_parts.append(f"Expires: {self.expiry}")
         if meta_parts:
-            yield Label(" \u2502 ".join(meta_parts))
+            yield Label("    " + "  \u2502  ".join(meta_parts), classes="event-meta")

@@ -131,6 +131,79 @@ def build_feature_dataframe(series_map: dict[str, str], periods: int = 120) -> p
     return df
 
 
+def get_mom_change(series_id: str) -> float | None:
+    """Compute the most recent month-over-month percent change."""
+    data = get_fred_series(series_id, periods=5)
+    if len(data) < 2:
+        return None
+    current = data.iloc[-1]
+    prior = data.iloc[-2]
+    if prior == 0:
+        return None
+    return ((current - prior) / prior) * 100
+
+
+def get_prior_value(series_id: str, lag: int = 1) -> float | None:
+    """Get a lagged value from a FRED series.
+
+    Args:
+        series_id: FRED series ID.
+        lag: How many observations back (1 = previous observation).
+    """
+    data = get_fred_series(series_id, periods=lag + 2)
+    if len(data) < lag + 1:
+        return None
+    return float(data.iloc[-(lag + 1)])
+
+
+async def fetch_crypto_price(symbol: str = "bitcoin") -> float | None:
+    """Fetch live crypto price from CoinGecko (free, no API key needed).
+
+    Args:
+        symbol: CoinGecko ID — "bitcoin" or "ethereum".
+    """
+    import httpx
+
+    url = "https://api.coingecko.com/api/v3/simple/price"
+    params = {"ids": symbol, "vs_currencies": "usd"}
+
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(url, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+            return float(data[symbol]["usd"])
+    except Exception as e:
+        logger.error("CoinGecko fetch failed for %s: %s", symbol, e)
+        return None
+
+
+async def fetch_crypto_history(symbol: str = "bitcoin", days: int = 365) -> pd.Series:
+    """Fetch historical daily crypto prices from CoinGecko.
+
+    Returns a pandas Series of daily close prices.
+    """
+    import httpx
+
+    url = f"https://api.coingecko.com/api/v3/coins/{symbol}/market_chart"
+    params = {"vs_currency": "usd", "days": str(days), "interval": "daily"}
+
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.get(url, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+            prices = data.get("prices", [])
+            if not prices:
+                return pd.Series(dtype=float)
+            dates = [pd.Timestamp(p[0], unit="ms") for p in prices]
+            values = [p[1] for p in prices]
+            return pd.Series(values, index=dates, name=symbol)
+    except Exception as e:
+        logger.error("CoinGecko history fetch failed for %s: %s", symbol, e)
+        return pd.Series(dtype=float)
+
+
 def get_data_staleness(series_id: str) -> dict[str, Any]:
     """Check how stale a FRED series is."""
     data = get_fred_series(series_id, periods=3)

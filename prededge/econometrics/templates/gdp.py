@@ -11,6 +11,7 @@ import re
 
 from prededge.econometrics.data import (
     get_latest_value,
+    get_mom_change,
     get_moving_average,
     get_yoy_change,
 )
@@ -88,9 +89,9 @@ def estimate_gdp_probability(
     if claims_ma is not None:
         features["initial_claims_ma"] = claims_ma / 1000  # scale to thousands
 
-    # Payrolls MoM change approximated
-    if payrolls_latest is not None:
-        features["payrolls_mom_change"] = 0.0  # neutral without prior month
+    payrolls_mom = get_mom_change("PAYEMS")
+    if payrolls_mom is not None:
+        features["payrolls_mom_change"] = payrolls_mom
 
     # ISM proxy from IP + retail
     if ip_yoy is not None and retail_yoy is not None:

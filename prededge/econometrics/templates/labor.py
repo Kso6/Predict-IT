@@ -11,7 +11,9 @@ import re
 
 from prededge.econometrics.data import (
     get_latest_value,
+    get_mom_change,
     get_moving_average,
+    get_prior_value,
 )
 from prededge.econometrics.models import ModelResult, probit_model
 from prededge.econometrics.training import load_coefficients
@@ -79,15 +81,19 @@ def estimate_labor_probability(
         # Normalize: 200K = healthy, 300K+ = weak
         features["claims_trend"] = (claims_ma - 220000) / 100000
 
-    if payrolls is not None:
-        features["payrolls_weakness"] = 0.0  # Would need MoM change
+    payrolls_mom = get_mom_change("PAYEMS")
+    if payrolls_mom is not None:
+        # Negative MoM change = weakness (job losses)
+        # Normalize: 0% = neutral, -0.5% = very weak
+        features["payrolls_weakness"] = -payrolls_mom
 
     if jolts is not None:
         # JOLTS in thousands; >8000 = tight, <6000 = loose
         features["jolts_tightness"] = (jolts - 7000) / 2000
 
-    if lfpr is not None:
-        features["lfpr_change"] = 0.0  # Would need prior value
+    lfpr_prior = get_prior_value("CIVPART", lag=1)
+    if lfpr is not None and lfpr_prior is not None:
+        features["lfpr_change"] = lfpr - lfpr_prior
 
     coef, intercept = _load_params()
     result = probit_model(features, coef, intercept)

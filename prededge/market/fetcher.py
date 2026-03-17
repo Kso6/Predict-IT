@@ -121,41 +121,54 @@ def _extract_pmxt_prices(market: Any) -> tuple[float, float]:
     MarketOutcome objects with a .price attribute (0.0 to 1.0).
     Also has .outcomes list of MarketOutcome objects.
     """
-    yes_price = 0.5
-    no_price = 0.5
+    yes_price = None
+    no_price = None
 
     # Try .yes/.no shorthand properties first
     try:
         yes_outcome = getattr(market, "yes", None)
         if yes_outcome is not None:
-            yes_price = _safe_float(getattr(yes_outcome, "price", 0.5))
+            p = getattr(yes_outcome, "price", None)
+            if p is not None:
+                yes_price = _safe_float(p)
     except Exception:
         pass
 
     try:
         no_outcome = getattr(market, "no", None)
         if no_outcome is not None:
-            no_price = _safe_float(getattr(no_outcome, "price", 0.5))
+            p = getattr(no_outcome, "price", None)
+            if p is not None:
+                no_price = _safe_float(p)
     except Exception:
         pass
 
     # Fallback to .outcomes list
-    if yes_price == 0.5 and no_price == 0.5:
+    if yes_price is None and no_price is None:
         try:
             outcomes = getattr(market, "outcomes", None)
             if outcomes and len(outcomes) >= 1:
                 first = outcomes[0]
-                yes_price = _safe_float(getattr(first, "price", 0.5))
+                p = getattr(first, "price", None)
+                if p is not None:
+                    yes_price = _safe_float(p)
                 if len(outcomes) >= 2:
-                    no_price = _safe_float(getattr(outcomes[1], "price", 0.5))
-                else:
-                    no_price = 1.0 - yes_price
+                    p2 = getattr(outcomes[1], "price", None)
+                    if p2 is not None:
+                        no_price = _safe_float(p2)
         except Exception:
             pass
 
-    # Ensure no_price is complementary if still default
-    if no_price == 0.5 and yes_price != 0.5:
+    # Derive complement when only one side is available
+    if yes_price is not None and no_price is None:
         no_price = 1.0 - yes_price
+    elif no_price is not None and yes_price is None:
+        yes_price = 1.0 - no_price
+    elif yes_price is None and no_price is None:
+        # Could not extract any real price — log warning and skip
+        logger.warning("Could not extract prices from market: %s", _pmxt_title(market))
+        yes_price = 0.0
+        no_price = 0.0
 
     return yes_price, no_price
 
@@ -232,11 +245,14 @@ async def _search_fallback(query: str) -> list[MarketContract]:
                     if isinstance(outcome_prices, str) and outcome_prices:
                         import json
                         prices = json.loads(outcome_prices)
-                        yes_p = float(prices[0]) if prices else 0.5
-                        no_p = float(prices[1]) if len(prices) > 1 else 1.0 - yes_p
+                        yes_p = float(prices[0]) if prices else None
+                        no_p = float(prices[1]) if len(prices) > 1 else (1.0 - yes_p if yes_p is not None else None)
                     else:
-                        yes_p = 0.5
-                        no_p = 0.5
+                        yes_p = None
+                        no_p = None
+                    if yes_p is None or no_p is None:
+                        logger.warning("Skipping Polymarket market with no price data: %s", m.get("question", ""))
+                        continue
                     contracts.append(MarketContract(
                         platform="polymarket",
                         title=m.get("question", m.get("title", query)),

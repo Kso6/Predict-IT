@@ -101,9 +101,20 @@ def estimate_fed_probability(
 
     if ff_rate is not None and cpi_yoy is not None and unemployment is not None:
         # Taylor Rule: r* + inflation + 0.5*(inflation - 2%) + 0.5*(output gap proxy)
-        # Using unemployment gap as output gap proxy
-        r_star = 2.5  # neutral real rate estimate
-        taylor_rate = r_star + cpi_yoy + 0.5 * (cpi_yoy - 2.0) + 0.5 * (4.5 - unemployment)
+        # Estimate r* from real 5Y forward rate (FRED: DFII5) when available
+        r_star_val, _ = get_latest_value("DFII5")
+        if r_star_val is None:
+            # Fallback: estimate from 10Y TIPS yield (FRED: DFII10)
+            r_star_val, _ = get_latest_value("DFII10")
+        if r_star_val is None:
+            # Last resort: use 10Y nominal minus breakeven inflation
+            nom_10y, _ = get_latest_value("GS10")
+            if nom_10y is not None:
+                r_star_val = nom_10y - cpi_yoy
+            else:
+                r_star_val = 2.5  # absolute last resort
+
+        taylor_rate = r_star_val + cpi_yoy + 0.5 * (cpi_yoy - 2.0) + 0.5 * (4.5 - unemployment)
         features["taylor_gap"] = taylor_rate - ff_rate
 
     if cpi_yoy is not None:

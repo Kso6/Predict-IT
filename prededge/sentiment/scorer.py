@@ -20,7 +20,7 @@ class SentimentResult:
     score: float  # -1.0 to +1.0
     rationale: str
     headline_count: int
-    source: str  # "anthropic", "ollama", "n/a"
+    source: str  # "openai", "ollama", "n/a"
 
 
 async def score_sentiment(
@@ -29,7 +29,7 @@ async def score_sentiment(
 ) -> SentimentResult:
     """Score sentiment of headlines regarding an event.
 
-    Uses Claude API if available, falls back to Ollama, then to N/A.
+    Uses OpenAI API if available, falls back to Ollama, then to N/A.
     """
     if not headlines:
         return SentimentResult(
@@ -62,8 +62,8 @@ async def score_sentiment(
         f'Respond with JSON only: {{"score": <float>, "rationale": "<one sentence>"}}'
     )
 
-    if config.anthropic_api_key:
-        return await _score_anthropic(prompt, len(headlines))
+    if config.openai_api_key:
+        return await _score_openai(prompt, len(headlines))
 
     if config.ollama_model:
         return await _score_ollama(prompt, len(headlines))
@@ -76,33 +76,33 @@ async def score_sentiment(
     )
 
 
-async def _score_anthropic(prompt: str, count: int) -> SentimentResult:
-    """Score using Anthropic Claude API."""
+async def _score_openai(prompt: str, count: int) -> SentimentResult:
+    """Score using OpenAI API."""
     try:
-        import anthropic
+        from openai import OpenAI
 
-        client = anthropic.Anthropic(api_key=config.anthropic_api_key)
-        message = client.messages.create(
-            model="claude-sonnet-4-20250514",
+        client = OpenAI(api_key=config.openai_api_key)
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",
             max_tokens=200,
             messages=[{"role": "user", "content": prompt}],
         )
 
-        response_text = message.content[0].text
+        response_text = response.choices[0].message.content or ""
         parsed = _parse_response(response_text)
 
         return SentimentResult(
             score=parsed["score"],
             rationale=parsed["rationale"],
             headline_count=count,
-            source="anthropic",
+            source="openai",
         )
 
     except Exception as e:
-        logger.error("Anthropic API error: %s", e)
+        logger.error("OpenAI API error: %s", e)
         return SentimentResult(
             score=0.0,
-            rationale=f"Anthropic API error: {e}",
+            rationale=f"OpenAI API error: {e}",
             headline_count=count,
             source="error",
         )

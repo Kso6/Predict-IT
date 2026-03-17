@@ -15,6 +15,7 @@ from prededge.econometrics.data import (
     get_latest_value,
     get_mom_changes,
     get_yoy_change,
+    get_mom_change,
 )
 from prededge.econometrics.models import ModelResult, probit_model
 from prededge.econometrics.training import load_coefficients
@@ -70,7 +71,6 @@ def estimate_inflation_probability(
     # Fetch data
     cpi_yoy = get_yoy_change("CPIAUCSL")
     mom_changes = get_mom_changes("CPIAUCSL", months=6)
-    oil_price, _ = get_latest_value("DCOILWTICO")
     wage_growth = get_yoy_change("CES0500000003")
 
     features: dict[str, float] = {}
@@ -81,9 +81,9 @@ def estimate_inflation_probability(
     if mom_changes:
         features["cpi_momentum"] = np.mean(mom_changes)  # avg recent MoM
 
-    if oil_price is not None:
-        # Crude proxy for oil YoY change
-        features["oil_yoy_change"] = 0.0  # Would need historical, use 0 as neutral
+    oil_yoy = get_yoy_change("DCOILWTICO")
+    if oil_yoy is not None:
+        features["oil_yoy_change"] = oil_yoy
 
     if wage_growth is not None:
         features["wage_growth"] = wage_growth - 3.0  # above 3% = inflationary
