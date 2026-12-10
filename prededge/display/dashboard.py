@@ -228,8 +228,7 @@ class PredEdgeApp(App):
         container = self.query_one("#main-container", _ResultsContainer)
 
         # Clear previous results
-        for child in list(container.children):
-            child.remove()
+        await container.remove_children()
 
         # Step 1: Search markets
         self._set_status("\u25b6 Searching markets on Kalshi & Polymarket...")
@@ -476,8 +475,7 @@ class PredEdgeApp(App):
         container = self.query_one("#main-container", _ResultsContainer)
 
         # Clear
-        for child in list(container.children):
-            child.remove()
+        await container.remove_children()
 
         await container.mount(
             Label("[bold #00d4ff]\u2588\u2588\u2588 ARBITRAGE SCANNER[/bold #00d4ff]\n")
@@ -543,8 +541,7 @@ class PredEdgeApp(App):
     async def action_clear(self) -> None:
         """Clear results and show welcome screen."""
         container = self.query_one("#main-container", _ResultsContainer)
-        for child in list(container.children):
-            child.remove()
+        await container.remove_children()
         await container.mount(
             Static(
                 "\n"

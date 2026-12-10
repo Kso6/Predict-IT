@@ -22,7 +22,6 @@ class Config:
     ollama_model: str = ""
     ollama_url: str = "http://localhost:11434"
     watch_interval: int = 60  # seconds
-    arb_threshold: float = 0.97  # YES + NO < this = arb opportunity
 
     # FRED series IDs used across templates
     fred_series: dict[str, str] = field(default_factory=lambda: {

@@ -205,35 +205,6 @@ async def fetch_crypto_history(symbol: str = "bitcoin", days: int = 365) -> pd.S
         return pd.Series(dtype=float)
 
 
-def get_fed_funds_futures_implied_rate(months_ahead: int = 1) -> float | None:
-    """Fetch implied Fed funds rate from CME futures via yfinance.
-
-    The 30-Day Federal Funds Futures (ZQ) contract price = 100 - implied rate.
-    For example, if ZQ price is 95.50, implied rate is 4.50%.
-
-    Args:
-        months_ahead: Which contract month (1 = next month, 2 = month after, etc.)
-    """
-    import yfinance as yf
-    from datetime import datetime, timedelta
-
-    # Construct ticker: ZQ=F for the front-month Fed funds future
-    # For specific months: ZQH26 = March 2026, etc.
-    # yfinance uses the generic ZQ=F for the front-month
-    try:
-        ticker = yf.Ticker("ZQ=F")
-        hist = ticker.history(period="5d")
-        if hist.empty:
-            logger.warning("No Fed funds futures data from yfinance")
-            return None
-        price = float(hist['Close'].iloc[-1])
-        implied_rate = 100.0 - price
-        return implied_rate
-    except Exception as e:
-        logger.error("Failed to fetch Fed funds futures: %s", e)
-        return None
-
-
 def get_treasury_yields_curve() -> dict[str, float]:
     """Fetch current Treasury yield curve data points from FRED.
 
