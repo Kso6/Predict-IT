@@ -41,7 +41,7 @@ def get_fred_series(
             return cached_data.tail(periods)
 
     if not config.has_fred:
-        logger.warning("No FRED API key configured — returning empty series for %s", series_id)
+        logger.warning("No FRED API key configured. Returning an empty series for %s", series_id)
         return pd.Series(dtype=float, name=series_id)
 
     try:
@@ -110,11 +110,12 @@ def build_feature_dataframe(series_map: dict[str, str], periods: int = 120) -> p
     """Build a DataFrame of multiple FRED series aligned by date.
 
     Args:
-        series_map: Mapping of feature name → FRED series ID.
+        series_map: Maps each feature name to a FRED series ID.
         periods: Number of recent observations per series.
 
     Returns:
-        DataFrame with feature columns, forward-filled and dropna'd.
+        DataFrame with one column per feature, forward-filled, with rows
+        that still contain NaN dropped.
     """
     frames = {}
     for name, sid in series_map.items():
@@ -157,10 +158,10 @@ def get_prior_value(series_id: str, lag: int = 1) -> float | None:
 
 
 async def fetch_crypto_price(symbol: str = "bitcoin") -> float | None:
-    """Fetch live crypto price from CoinGecko (free, no API key needed).
+    """Fetch the current USD price from CoinGecko. No API key needed.
 
     Args:
-        symbol: CoinGecko ID — "bitcoin" or "ethereum".
+        symbol: CoinGecko ID, "bitcoin" or "ethereum".
     """
     import httpx
 

@@ -27,9 +27,10 @@ async def score_sentiment(
     headlines: list[Headline],
     event_description: str,
 ) -> SentimentResult:
-    """Score sentiment of headlines regarding an event.
+    """Score how the headlines bear on an event, from -1.0 to +1.0.
 
-    Uses OpenAI API if available, falls back to Ollama, then to N/A.
+    Uses OpenAI if OPENAI_API_KEY is set, otherwise Ollama if OLLAMA_MODEL
+    is set. With neither, returns a score of 0 with source "n/a".
     """
     if not headlines:
         return SentimentResult(
@@ -42,7 +43,7 @@ async def score_sentiment(
     if not config.has_llm:
         return SentimentResult(
             score=0.0,
-            rationale="No LLM configured — sentiment analysis skipped.",
+            rationale="No LLM is configured, so sentiment was not scored.",
             headline_count=len(headlines),
             source="n/a",
         )
@@ -77,7 +78,7 @@ async def score_sentiment(
 
 
 async def _score_openai(prompt: str, count: int) -> SentimentResult:
-    """Score using OpenAI API (async to avoid blocking the event loop)."""
+    """Score with OpenAI. The async client keeps the TUI event loop free."""
     try:
         from openai import AsyncOpenAI
 

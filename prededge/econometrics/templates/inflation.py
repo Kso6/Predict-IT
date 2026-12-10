@@ -1,7 +1,8 @@
-"""CPI threshold model — Will CPI be above/below X%?
+"""CPI threshold model. Estimates whether CPI inflation ends above or below X%.
 
-Inputs: last 6 months CPI MoM, oil price, wage growth, shelter CPI.
-Model: probit regression on historical threshold-crossing episodes.
+Inputs: CPI level and 6-month momentum, oil, wage growth, shelter CPI,
+core CPI, the 5-year breakeven rate and trimmed-mean CPI.
+Model: probit. Uses the coefficients saved by --retrain when they exist.
 """
 
 from __future__ import annotations
@@ -27,15 +28,15 @@ logger = logging.getLogger(__name__)
 # - Cecchetti et al. (2007): Oil price pass-through to CPI
 # - Blanchard & Galí (2007): Wage-price dynamics
 _DEFAULT_COEFFICIENTS = {
-    "cpi_momentum": 1.8,       # Trailing MoM average — strong persistence
-    "oil_yoy_change": 0.2,     # Energy pass-through (weakened post-2000)
+    "cpi_momentum": 1.8,       # Trailing month-over-month average. Inflation persists
+    "oil_yoy_change": 0.2,     # Energy pass-through, weaker since 2000
     "wage_growth": 0.6,        # Wage-price spiral
-    "cpi_current_yoy": 1.2,    # Current level — strongest predictor of near-term
-    "shelter_momentum": 0.5,   # Shelter is sticky and large CPI weight
-    "shelter_cpi_yoy": 0.5,    # Shelter CPI YoY — sticky, large CPI weight
-    "core_cpi_yoy": 0.8,       # Core CPI YoY — distance from threshold
+    "cpi_current_yoy": 1.2,    # Current level, the strongest near-term predictor
+    "shelter_momentum": 0.5,   # Shelter is sticky and has a large CPI weight
+    "shelter_cpi_yoy": 0.5,    # Shelter CPI, year over year
+    "core_cpi_yoy": 0.8,       # Core CPI year over year, minus the threshold
     "breakeven_5y": 0.6,       # 5Y breakeven inflation expectations
-    "trimmed_mean_cpi": 0.7,   # Trimmed mean CPI — robust trend measure
+    "trimmed_mean_cpi": 0.7,   # Trimmed-mean CPI, a trend measure that drops outliers
 }
 _DEFAULT_INTERCEPT = -0.8
 
@@ -96,22 +97,22 @@ def estimate_inflation_probability(
     if mom_changes and len(mom_changes) >= 3:
         features["shelter_momentum"] = np.mean(mom_changes[-3:])
 
-    # Shelter CPI YoY — sticky component with large CPI weight
+    # Shelter CPI, year over year
     shelter_cpi_yoy = get_yoy_change("CUSR0000SAH1")
     if shelter_cpi_yoy is not None:
         features["shelter_cpi_yoy"] = shelter_cpi_yoy
 
-    # Core CPI YoY — distance from threshold (like cpi_current_yoy)
+    # Core CPI year over year, minus the threshold, like cpi_current_yoy
     core_cpi_yoy = get_yoy_change("CPILFESL")
     if core_cpi_yoy is not None:
         features["core_cpi_yoy"] = core_cpi_yoy - threshold
 
-    # 5Y breakeven inflation expectations — distance from threshold
+    # 5-year breakeven inflation, minus the threshold
     breakeven_5y, _ = get_latest_value("T5YIE")
     if breakeven_5y is not None:
         features["breakeven_5y"] = breakeven_5y - threshold
 
-    # Trimmed mean CPI — robust trend measure
+    # Trimmed-mean CPI
     trimmed_mean_cpi = get_yoy_change("TRMMEANCPIM159SFRBCLE")
     if trimmed_mean_cpi is not None:
         features["trimmed_mean_cpi"] = trimmed_mean_cpi

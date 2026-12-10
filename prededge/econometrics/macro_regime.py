@@ -1,9 +1,9 @@
-"""Macro regime classifier using 15 universal FRED indicators.
+"""Macro regime classifier built on 15 FRED series.
 
-Fetches a broad set of real-time macro indicators and classifies the
-current economic state into one of four regimes: expansion, contraction,
-crisis, or stable. Designed to feed context into the LLM forecaster and
-the terminal dashboard.
+Fetches the latest value of each series and labels the economy as
+expansion, stable, contraction or crisis. The generic model shifts its
+estimate by the label, and the LLM forecaster gets the text summary in
+its prompt.
 
 Indicators:
     NFCI (financial conditions), STLFSI4 (financial stress), T10Y3M (yield curve),
@@ -23,7 +23,7 @@ from prededge.econometrics.data import get_latest_value, get_yoy_change
 
 logger = logging.getLogger(__name__)
 
-# FRED series IDs for the 15 universal indicators
+# FRED series IDs for the 15 indicators
 _SERIES: dict[str, str] = {
     "nfci": "NFCI",
     "financial_stress": "STLFSI4",
@@ -54,7 +54,7 @@ def get_macro_regime() -> dict[str, Any]:
         yield_curve_signal: "normal" | "flat" | "inverted"
         credit_conditions: "tight" | "normal" | "loose"
         labor_market: "strong" | "weakening" | "weak"
-        summary: str (one-paragraph summary suitable for LLM context)
+        summary: str (one paragraph for the LLM prompt)
         indicators: dict[str, float] (all raw values for display)
     """
     # ------------------------------------------------------------------
@@ -74,7 +74,7 @@ def get_macro_regime() -> dict[str, Any]:
     indpro_yoy = get_yoy_change("INDPRO")
 
     # ------------------------------------------------------------------
-    # 2. Extract key values (with safe defaults)
+    # 2. Pull out the values the classifiers use
     # ------------------------------------------------------------------
     nfci = indicators.get("nfci")
     stress = indicators.get("financial_stress")
@@ -189,7 +189,7 @@ def _classify_yield_curve(
     t10y2y: float | None,
 ) -> str:
     """Classify yield curve shape."""
-    # Prefer 10Y-3M spread as a richer signal, fall back to 10Y-2Y
+    # Use the 10Y-3M spread, or 10Y-2Y if it is missing
     spread = t10y3m if t10y3m is not None else t10y2y
     if spread is None:
         return "normal"
@@ -276,7 +276,7 @@ def _build_summary(
     labor_market: str,
     indpro_yoy: float | None,
 ) -> str:
-    """Build a one-paragraph summary suitable for LLM context injection."""
+    """Build the one-paragraph summary that goes into the LLM prompt."""
     parts: list[str] = []
 
     regime_desc = {

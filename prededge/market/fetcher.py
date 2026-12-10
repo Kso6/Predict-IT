@@ -1,11 +1,13 @@
-"""Market data fetching from Kalshi and Polymarket public APIs.
+"""Market search on Kalshi and Polymarket through their public APIs.
 
-Kalshi: REST API at api.elections.kalshi.com — no auth needed for reading.
-  - Series endpoint lists all ~9000 series (cached, searched locally).
-  - Markets endpoint returns markets per series with prices.
+Kalshi's REST API at api.elections.kalshi.com needs no key for reads. The
+series endpoint lists about 9000 series. This module caches that list for
+10 minutes, scores each series against the query, and fetches markets for
+the top 25.
 
-Polymarket: Gamma API at gamma-api.polymarket.com — no auth needed.
-  - Fetches active markets, filtered locally for relevance.
+Polymarket's Gamma API at gamma-api.polymarket.com needs no key. This
+module fetches the top 100 active markets by 24-hour volume and the top
+100 by liquidity, then keeps the ones that match the query.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ _COMMON_WORDS = frozenset({
     "what", "when", "how", "this", "that", "from", "with", "have", "been",
     "does", "rate", "rates", "price", "increase", "decrease", "cut",
     "change", "market", "next", "year", "month", "day", "week",
-    # Month names (match too many unrelated series)
+    # Month names match too many unrelated series
     "january", "february", "march", "april", "may", "june",
     "july", "august", "september", "october", "november", "december",
     "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
@@ -101,7 +103,7 @@ async def search_markets(query: str) -> list[MarketContract]:
 # ---------------------------------------------------------------------------
 
 async def _get_kalshi_series(client: httpx.AsyncClient) -> list[dict]:
-    """Fetch and cache all Kalshi series (10 min TTL)."""
+    """Fetch all Kalshi series and cache them for 10 minutes."""
     global _kalshi_series_cache, _kalshi_series_cache_time
 
     now = datetime.now()
@@ -121,10 +123,7 @@ async def _get_kalshi_series(client: httpx.AsyncClient) -> list[dict]:
 
 
 def _score_series(query_lower: str, query_words: set, title: str, ticker: str) -> float:
-    """Score how relevant a Kalshi series is to a query.
-
-    Returns a relevance score (higher = more relevant).
-    """
+    """Score how well a Kalshi series matches a query. Higher is better."""
     title_lower = title.lower()
     ticker_lower = ticker.lower()
 
@@ -143,19 +142,19 @@ def _score_series(query_lower: str, query_words: set, title: str, ticker: str) -
         if w in title_word_set and w not in _COMMON_WORDS and len(w) >= 3
     )
 
-    # Ticker matches — only non-common words (substring OK for tickers since
-    # they're concatenated abbreviations like "kxrbadecision")
+    # Ticker matches use non-common words only. Substring matching is fine
+    # here because tickers are joined abbreviations like "kxrbadecision".
     ticker_hits = sum(
         1 for w in query_words
         if w in ticker_lower and w not in _COMMON_WORDS and len(w) >= 3
     )
 
-    # Composite score — ADDITIVE so that multiple signals compound
-    score = fuzzy  # base: 0-100
-    score += distinctive_title_hits * 25  # strong boost per distinctive word
-    score += ticker_hits * 30  # very strong boost per ticker match
+    # The score is a sum, so each extra matching signal raises it.
+    score = fuzzy  # 0 to 100
+    score += distinctive_title_hits * 25  # +25 per distinctive word
+    score += ticker_hits * 30  # +30 per ticker match
 
-    # Common word hits in title (weak signal)
+    # +3 per common word in the title
     common_title_hits = title_word_hits - distinctive_title_hits
     score += common_title_hits * 3
 
@@ -186,7 +185,7 @@ async def _fetch_series_markets(
         title = m.get("title", m.get("subtitle", series_title))
         ticker = m.get("ticker", "")
 
-        # Extract prices — Kalshi API uses _dollars suffix for dollar amounts
+        # Kalshi returns dollar prices in fields ending in _dollars.
         yes_price = (
             _safe_float(m.get("yes_ask_dollars"))
             or _safe_float(m.get("yes_bid_dollars"))
@@ -202,7 +201,7 @@ async def _fetch_series_markets(
             or _safe_float(m.get("no_bid"))
         )
 
-        # For finalized markets, derive from result
+        # A finalized market with no prices gets 1.0 or 0.0 from its result.
         if status == "finalized" and not yes_price and not no_price:
             result_str = str(m.get("result", "")).lower()
             if result_str == "yes":
@@ -241,7 +240,7 @@ async def _fetch_series_markets(
 
 
 async def _search_kalshi(client: httpx.AsyncClient, query: str) -> list[MarketContract]:
-    """Search Kalshi: match query against all series, fetch markets in parallel."""
+    """Score all Kalshi series against the query and fetch markets for the best matches."""
     # Step 1: Get all series and score them
     all_series = await _get_kalshi_series(client)
     query_lower = query.lower()
@@ -257,8 +256,8 @@ async def _search_kalshi(client: httpx.AsyncClient, query: str) -> list[MarketCo
 
     scored.sort(key=lambda x: x[2], reverse=True)
 
-    # Step 2: Fetch markets for top matches IN PARALLEL (much faster)
-    # Limit to 25 series to keep API calls reasonable
+    # Step 2: fetch markets for the top 25 series concurrently. The cap
+    # keeps the number of API calls down.
     top_series = scored[:25]
 
     if not top_series:
@@ -283,13 +282,13 @@ async def _search_kalshi(client: httpx.AsyncClient, query: str) -> list[MarketCo
 # ---------------------------------------------------------------------------
 
 async def _search_polymarket(client: httpx.AsyncClient, query: str) -> list[MarketContract]:
-    """Search Polymarket: fetch active markets, filter locally."""
+    """Fetch active Polymarket markets and keep the ones that match the query."""
     contracts = []  # type: list[MarketContract]
 
-    # Fetch active markets — multiple pages for broader coverage
+    # Two requests with different sort orders return more distinct markets.
     all_raw = []  # type: list[dict]
 
-    # Page 1: by volume (most liquid)
+    # Request 1: top 100 by 24-hour volume
     try:
         resp = await client.get(
             f"{POLYMARKET_GAMMA_API}/markets",
@@ -300,7 +299,7 @@ async def _search_polymarket(client: httpx.AsyncClient, query: str) -> list[Mark
     except Exception as e:
         logger.warning("Polymarket fetch error: %s", e)
 
-    # Page 2: by liquidity (catches different markets)
+    # Request 2: top 100 by liquidity
     try:
         resp2 = await client.get(
             f"{POLYMARKET_GAMMA_API}/markets",
@@ -334,18 +333,18 @@ async def _search_polymarket(client: httpx.AsyncClient, query: str) -> list[Mark
             if len(w) >= 2 and w not in _COMMON_WORDS and w in title_words
         )
 
-        # A distinctive word is 3+ chars, NOT a common English word, and
-        # must appear as an exact word in the title (not just a substring).
-        # This catches acronyms like "rba", "fed", "btc", "gdp" without
-        # false-matching names like "FalleN".
+        # A distinctive word has 3 or more characters, is not in
+        # _COMMON_WORDS, and appears as a whole word in the title. This
+        # matches acronyms like "rba", "fed", "btc" and "gdp" without
+        # matching names like "FalleN".
         has_distinctive = any(
             w in title_words
             for w in query_words
             if len(w) >= 3 and w not in _COMMON_WORDS
         )
 
-        # Keep only if: (fuzzy >= 50 AND has a distinctive word), OR
-        # 2+ word overlap, OR distinctive word match
+        # Keep the market if it shares 2 or more words with the query or
+        # has a distinctive word match.
         if fuzzy_score < 50 and word_overlap < 2 and not has_distinctive:
             continue
         if fuzzy_score >= 50 and not has_distinctive and word_overlap < 2:

@@ -1,7 +1,7 @@
-"""GDP growth model — Will GDP growth exceed X%?
+"""GDP growth model. Estimates whether GDP growth ends above or below X%.
 
-Nowcasts GDP using high-frequency indicators, then converts point estimate
-+ standard error into a probability via the normal CDF.
+Nowcasts growth from monthly and weekly indicators, then turns the point
+estimate and its standard error into a probability with the normal CDF.
 """
 
 from __future__ import annotations
@@ -26,16 +26,16 @@ logger = logging.getLogger(__name__)
 # - Giannone et al. (2008): Nowcasting with mixed-frequency data
 # - Aruoba et al. (2009): Real-time measurement of business conditions
 _DEFAULT_COEFFICIENTS = {
-    "industrial_production_yoy": 0.15,  # IP growth → GDP growth
+    "industrial_production_yoy": 0.15,  # Industrial production growth
     "retail_sales_yoy": 0.12,           # Consumer spending proxy
-    "initial_claims_ma": -0.003,        # Higher claims → slower growth (in thousands)
+    "initial_claims_ma": -0.003,        # Jobless claims in thousands. More claims, slower growth
     "payrolls_mom_change": 0.008,       # Job growth (raw difference in thousands)
-    "yield_curve_slope": 0.3,           # 10Y-2Y spread — recession predictor
+    "yield_curve_slope": 0.3,           # 10Y-2Y spread. Inversion predicts recessions
     "consumer_sentiment": 0.1,          # UMich consumer sentiment (normalized)
     "building_permits_mom": 0.05,       # Building permits MoM change
 }
 _DEFAULT_INTERCEPT = 1.8  # baseline growth when all features are at neutral
-_DEFAULT_RESIDUAL_STD = 0.8  # historical GDP nowcast error ~0.8pp
+_DEFAULT_RESIDUAL_STD = 0.8  # typical GDP nowcast error, about 0.8 percentage points
 
 
 def _load_params() -> tuple[dict[str, float], float, float]:
@@ -97,17 +97,17 @@ def estimate_gdp_probability(
     if payrolls_latest is not None and payrolls_prior is not None:
         features["payrolls_mom_change"] = payrolls_latest - payrolls_prior  # raw diff in thousands
 
-    # Yield curve slope (10Y-2Y spread) — recession predictor
+    # Yield curve slope, the 10Y-2Y spread
     t10y2y, _ = get_latest_value("T10Y2Y")
     if t10y2y is not None:
         features["yield_curve_slope"] = t10y2y
 
-    # Consumer sentiment — normalized around 70
+    # Consumer sentiment, centered on 70
     umcsent, _ = get_latest_value("UMCSENT")
     if umcsent is not None:
         features["consumer_sentiment"] = (umcsent - 70) / 20
 
-    # Building permits — MoM change
+    # Building permits, month-over-month change
     permits_mom = get_mom_change("PERMIT")
     if permits_mom is not None:
         features["building_permits_mom"] = permits_mom

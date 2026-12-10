@@ -1,4 +1,4 @@
-"""PredEdge — Entry point for the Textual TUI application."""
+"""Command-line entry point. Parses arguments, then runs the TUI or CLI mode."""
 
 from __future__ import annotations
 
@@ -10,22 +10,22 @@ import sys
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="prededge",
-        description="PredEdge — Prediction Market Decision Support Terminal",
+        description="PredEdge, a decision support terminal for Kalshi and Polymarket",
     )
     parser.add_argument(
         "query",
         nargs="*",
-        help="Event query to analyze (e.g. 'Fed rate cut June')",
+        help="Event query to analyze, for example 'Fed rate cut June'",
     )
     parser.add_argument(
         "--watch",
         action="store_true",
-        help="Auto-refresh prices every 60 seconds",
+        help="Re-run the query every --interval seconds. TUI only",
     )
     parser.add_argument(
         "--scan",
         action="store_true",
-        help="Scan all active markets for arbitrage opportunities",
+        help="Search 8 preset topics for cross-platform arbitrage",
     )
     parser.add_argument(
         "--interval",
@@ -36,7 +36,7 @@ def main() -> None:
     parser.add_argument(
         "--retrain",
         action="store_true",
-        help="Re-estimate model coefficients from historical data",
+        help="Fit model coefficients on FRED history and save them",
     )
     parser.add_argument(
         "--debug",
@@ -46,7 +46,7 @@ def main() -> None:
     parser.add_argument(
         "--no-tui",
         action="store_true",
-        help="Run in CLI mode without the TUI (prints results to stdout)",
+        help="Print results to stdout instead of opening the TUI",
     )
 
     args = parser.parse_args()
@@ -244,12 +244,12 @@ async def _run_model_cli(category: str, query: str):
 
 
 def _retrain() -> None:
-    """Re-estimate model coefficients from FRED historical data.
+    """Fit model coefficients on FRED history and save them.
 
-    Pulls 10+ years of FRED data, constructs binary outcome labels from
-    actual historical outcomes (did the Fed cut? did CPI exceed threshold?),
-    fits statsmodels Probit/Logit/OLS models via MLE, runs walk-forward
-    backtests, and saves the fitted coefficients to disk.
+    Pulls up to 10 years of FRED data and labels each period with what
+    happened next, for example whether the Fed cut. Fits statsmodels Logit,
+    Probit and OLS models, runs walk-forward backtests and writes the
+    coefficients to disk.
     """
     from prededge.econometrics.training import train_all_models
 
@@ -277,7 +277,7 @@ def _retrain() -> None:
         print()
 
     print("  Coefficients saved to prededge/econometrics/trained_coefficients/")
-    print("  Models will automatically use trained coefficients on next run.")
+    print("  The next run loads these coefficients.")
 
 
 if __name__ == "__main__":

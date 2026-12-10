@@ -1,7 +1,7 @@
-"""Equities model — S&P/index above X by date Y?
+"""Equities model. Estimates whether the S&P 500, bitcoin or ether ends above X by date Y.
 
-Uses Geometric Brownian Motion (Black-Scholes N(d2) style) to compute
-probability of exceeding a strike level by expiry.
+Uses geometric Brownian motion, N(d2) as in Black-Scholes, to compute the
+probability of finishing above the strike at expiry.
 """
 
 from __future__ import annotations
@@ -46,11 +46,11 @@ async def estimate_equities_probability(
     days_to_expiry = _days_until(expiry_date) if expiry_date else 90
 
     if is_crypto:
-        # Fetch real crypto data from CoinGecko
+        # Crypto prices come from CoinGecko
         current_level = await fetch_crypto_price(crypto_id)
 
         if current_level is None:
-            logger.warning("Could not fetch %s price — cannot estimate", crypto_id)
+            logger.warning("Could not fetch %s price. Skipping the estimate", crypto_id)
             return ModelResult(
                 probability=0.5,
                 confidence_interval=0.25,
@@ -67,7 +67,8 @@ async def estimate_equities_probability(
             annual_return = float(returns.mean() * 365)
             annual_vol = float(returns.std() * np.sqrt(365))
         else:
-            # Last resort: use VIX-scaled estimate (crypto ~3x equity vol)
+            # No history. Use 3 times VIX, since crypto volatility runs
+            # about 3 times equity volatility.
             vix, _ = get_latest_value("VIXCLS")
             if vix is not None:
                 annual_vol = (vix / 100) * 3.0
@@ -80,7 +81,7 @@ async def estimate_equities_probability(
             annual_vol *= 1.35
 
     else:
-        # S&P 500 / equity indices from FRED
+        # S&P 500 from FRED
         sp500_data = get_fred_series("SP500", periods=252)
         if sp500_data.empty:
             logger.warning("Could not fetch S&P 500 data from FRED")
@@ -109,7 +110,7 @@ async def estimate_equities_probability(
     if strike is None:
         strike = current_level * 1.05  # default: 5% above current
 
-    # Get VIX for vol adjustment (equity only — crypto uses its own vol)
+    # Blend in VIX for equities. Crypto keeps its own volatility estimate.
     vix, _ = get_latest_value("VIXCLS")
     if vix is not None and not is_crypto:
         implied_vol = vix / 100
@@ -120,29 +121,28 @@ async def estimate_equities_probability(
     if not is_crypto:
         sp500_yoy_return = get_yoy_change("SP500")
         if sp500_yoy_return is not None:
-            # Positive momentum → slightly higher drift
+            # +1 point of drift after a positive year, -1 point below -5%
             if sp500_yoy_return > 0:
                 annual_return += 0.01
             elif sp500_yoy_return < -5:
                 annual_return -= 0.01
 
-    # Credit spreads — high yield spread affects equity returns
+    # High-yield credit spreads shift the drift
     if not is_crypto:
         hy_spread, _ = get_latest_value("BAMLH0A0HYM2")
         if hy_spread is not None:
             if hy_spread > 5:
-                annual_return -= 0.03  # wide spreads = risk-off, reduce drift
+                annual_return -= 0.03  # wide spreads, risk-off
             elif hy_spread < 3:
-                annual_return += 0.01  # tight spreads = risk-on, increase drift
+                annual_return += 0.01  # tight spreads, risk-on
 
-    # 200-day MA distance (real data, not hardcoded)
+    # Distance from the 200-day moving average
     if not is_crypto:
         if not sp500_data.empty and len(sp500_data) >= 200:
             ma200 = float(sp500_data.tail(200).mean())
             ma_distance = (current_level - ma200) / ma200
-            # Scale adjustment by actual distance — no arbitrary thresholds
-            # Mean reversion strength proportional to deviation
-            annual_return -= ma_distance * 0.15  # slight mean reversion pressure
+            # Mean reversion in proportion to the distance from the average
+            annual_return -= ma_distance * 0.15
 
     result = gbm_probability(
         current_level=current_level,
@@ -152,7 +152,7 @@ async def estimate_equities_probability(
         annual_vol=annual_vol,
     )
 
-    # Enrich features for display
+    # Add inputs for display
     display = dict(result.features_used)
     display["current_level"] = current_level
     display["annual_vol"] = annual_vol

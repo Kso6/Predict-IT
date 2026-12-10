@@ -17,10 +17,10 @@ class VolatilityEstimate:
 
     current_vol: float  # Annualized volatility
     forecast_vol: float  # Forecasted volatility over horizon
-    vol_ratio: float  # forecast/historical — >1 means vol expanding
+    vol_ratio: float  # forecast / current. Above 1 means volatility is rising.
     days_to_expiry: int
-    persistence: float  # GARCH alpha + beta — how persistent is vol
-    edge_decay_factor: float  # Multiplier for edge: closer to 0 = edge compressing
+    persistence: float  # GARCH alpha + beta. Closer to 1 means shocks last longer.
+    edge_decay_factor: float  # 0.1 to 0.95. Lower means the edge is likely to shrink.
 
     @property
     def vol_regime(self) -> str:
@@ -41,10 +41,10 @@ def estimate_garch_volatility(
     Args:
         returns: Series of log returns.
         days_to_expiry: Forecast horizon in days.
-        asymmetric: When True, use EGARCH (captures leverage effect where
-            negative returns increase vol more than positive returns).
+        asymmetric: Use EGARCH, which lets negative returns raise
+            volatility more than positive returns of the same size.
 
-    Falls back to simple historical volatility if arch package fails.
+    Falls back to the standard deviation of returns if the arch fit fails.
     """
     if returns.empty or len(returns) < 20:
         return _fallback_vol(returns, days_to_expiry)
@@ -84,9 +84,8 @@ def estimate_garch_volatility(
         beta = params.get("beta[1]", 0.85)
         persistence = alpha + beta
 
-        # Edge decay factor: how much of current edge is likely to persist
-        # High persistence + short time = edge persists
-        # Low persistence + long time = edge compresses
+        # The edge decay factor rises with persistence and with days to
+        # expiry.
         decay = _compute_edge_decay(persistence, days_to_expiry)
 
         return VolatilityEstimate(
@@ -104,9 +103,9 @@ def estimate_garch_volatility(
 
 
 def _fallback_vol(returns: pd.Series, days_to_expiry: int) -> VolatilityEstimate:
-    """Simple historical volatility fallback. Uses VIX if returns are sparse."""
+    """Volatility from the standard deviation of returns. Uses VIX with fewer than 2 returns."""
     if returns.empty or len(returns) < 2:
-        # Try to use VIX as real-data fallback instead of hardcoded 0.18
+        # Use VIX if it is available.
         try:
             from prededge.econometrics.data import get_latest_value
             vix, _ = get_latest_value("VIXCLS")
@@ -123,8 +122,8 @@ def _fallback_vol(returns: pd.Series, days_to_expiry: int) -> VolatilityEstimate
         except Exception:
             pass
 
-        # Absolute last resort — VIX unavailable and no returns
-        logger.warning("No return data and VIX unavailable — using 20%% vol estimate")
+        # No returns and no VIX. Use a fixed 20% volatility.
+        logger.warning("No return data and no VIX. Using a 20%% volatility estimate")
         return VolatilityEstimate(
             current_vol=0.20,
             forecast_vol=0.20,
@@ -148,17 +147,16 @@ def _fallback_vol(returns: pd.Series, days_to_expiry: int) -> VolatilityEstimate
 
 
 def _compute_edge_decay(persistence: float, days_to_expiry: int) -> float:
-    """Compute how much current model edge is likely to persist.
+    """Estimate how much of the current model edge will last.
 
-    Returns a factor between 0 and 1:
-    - Close to 1: edge is likely to persist (act on it)
-    - Close to 0: edge will likely compress (be cautious)
+    Returns a factor between 0.1 and 0.95. Near 1, the edge is likely to
+    last. Near 0, it is likely to shrink.
     """
-    # Short-dated contracts: edge compresses fast as info gets priced in
-    # Long-dated contracts: edge can persist but uncertainty is higher
+    # Short-dated contracts lose edge fast as news gets priced in.
+    # Long-dated contracts keep edge longer but carry more uncertainty.
     time_factor = min(1.0, days_to_expiry / 90)
 
-    # High persistence vol → prices move slowly → edge persists
+    # High volatility persistence means prices move slowly, so edge lasts.
     vol_factor = persistence
 
     # Combined decay factor

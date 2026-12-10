@@ -17,7 +17,7 @@ class ModelResult:
     """Result from an econometric probability model."""
 
     probability: float  # Fair value probability [0, 1]
-    confidence_interval: float  # ± this amount (e.g., 0.07 means ±7%)
+    confidence_interval: float  # half-width. 0.07 means plus or minus 7 points.
     model_type: str  # "probit", "logit", "ols_cdf", "gbm", "bayesian"
     features_used: dict[str, float] = field(default_factory=dict)
     diagnostics: dict[str, float] = field(default_factory=dict)
@@ -56,7 +56,7 @@ def logistic_model(
     probability = 1.0 / (1.0 + np.exp(-linear_pred))
     probability = float(np.clip(probability, 0.01, 0.99))
 
-    # Confidence interval based on number of features and their magnitudes
+    # The interval widens when fewer than 5 features are available.
     n_features = len(features_used)
     se = 0.05 + 0.02 * max(0, 5 - n_features)  # wider CI with fewer features
     ci = min(0.15, se * 1.96)
@@ -155,7 +155,9 @@ def gbm_probability(
     annual_return: float = 0.08,
     annual_vol: float = 0.18,
 ) -> ModelResult:
-    """Geometric Brownian Motion probability (Black-Scholes N(d2) style).
+    """Probability of finishing above the strike under geometric Brownian motion.
+
+    Uses N(d2) from Black-Scholes:
 
     P(S_T > K) = N(d2)
     d2 = (ln(S/K) + (mu - sigma^2/2) * T) / (sigma * sqrt(T))
@@ -187,7 +189,7 @@ def gbm_probability(
     probability = float(stats.norm.cdf(d2))
     probability = float(np.clip(probability, 0.01, 0.99))
 
-    # CI depends on time to expiry — more time = more uncertainty
+    # The interval widens with time to expiry.
     ci = min(0.25, sigma * np.sqrt(T) * 0.3)
 
     return ModelResult(
@@ -210,13 +212,13 @@ def bayesian_update(
     sentiment_score: float,
     sentiment_weight: float = 0.3,
 ) -> ModelResult:
-    """Simple Bayesian update using sentiment as likelihood ratio.
+    """Bayesian update that uses sentiment as a likelihood ratio.
 
     Converts sentiment score [-1, 1] to a likelihood ratio and updates
     the prior probability.
     """
-    # Convert sentiment to likelihood ratio
-    # sentiment=+1 → LR=3, sentiment=0 → LR=1, sentiment=-1 → LR=0.33
+    # Convert sentiment to a likelihood ratio. With the default weight of
+    # 0.3, sentiment +1 gives 1.93, 0 gives 1 and -1 gives 0.52.
     lr = np.exp(sentiment_score * sentiment_weight * np.log(9))
 
     prior_odds = prior / (1.0 - prior) if prior < 1.0 else 99.0

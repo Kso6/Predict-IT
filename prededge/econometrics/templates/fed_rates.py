@@ -1,13 +1,13 @@
-"""Fed rate decision model — Will the Fed cut/hike/hold?
+"""Fed rate decision model. Estimates whether the Fed cuts, hikes or holds.
 
-Strongest predictors:
-- Spread between 2Y Treasury yield and current Fed funds rate
-- Taylor Rule implied rate vs actual
-- CPI YoY change
+Main inputs:
+- 2-year Treasury yield minus the Fed funds rate
+- Taylor rule rate minus the Fed funds rate
+- CPI, year over year
 - Unemployment rate
 
-Uses logistic regression. Loads trained coefficients from FRED historical
-data when available (via --retrain), falls back to literature-based defaults.
+Logistic regression. Uses the coefficients saved by --retrain when they
+exist, and defaults from published studies otherwise.
 """
 
 from __future__ import annotations
@@ -20,29 +20,29 @@ from prededge.econometrics.training import load_coefficients
 
 logger = logging.getLogger(__name__)
 
-# Literature-based defaults (used when no trained coefficients available).
-# Derived from academic studies of Fed reaction functions:
+# Default coefficients, used until --retrain saves fitted ones. Taken from
+# studies of Fed reaction functions:
 # - Kuttner (2001): Fed funds futures as predictors
 # - Taylor (1993): Taylor Rule specification
 # - Bernanke & Blinder (1992): Federal funds rate and credit channels
 _DEFAULT_CUT_COEFFICIENTS = {
-    "spread_2y_ff": -2.2,      # 2Y yield minus Fed funds rate; negative spread → cut likely (Kuttner 2001)
-    "taylor_gap": -1.2,        # Taylor Rule rate minus actual; negative → over-tightened
-    "cpi_yoy": -0.3,           # Higher CPI → less likely to cut
-    "unemployment": 0.8,       # Higher unemployment → more likely to cut
-    "spread_10y2y": -0.6,      # Inverted curve → more likely to cut
-    "nfci": -0.4,              # Financial stress → cuts more likely
+    "spread_2y_ff": -2.2,      # 2Y yield minus Fed funds rate. A negative spread predicts a cut (Kuttner 2001)
+    "taylor_gap": -1.2,        # Taylor rule rate minus actual. Negative means policy is too tight
+    "cpi_yoy": -0.3,           # Higher CPI makes a cut less likely
+    "unemployment": 0.8,       # Higher unemployment makes a cut more likely
+    "spread_10y2y": -0.6,      # An inverted curve makes a cut more likely
+    "nfci": -0.4,              # Financial stress makes a cut more likely
     "core_pce_yoy": -0.2,      # Core PCE (Fed's preferred inflation measure)
 }
 _DEFAULT_CUT_INTERCEPT = -1.2
 
 _DEFAULT_HIKE_COEFFICIENTS = {
-    "spread_2y_ff": 2.5,       # 2Y above FF → hike expected
-    "taylor_gap": 1.5,         # Taylor above actual → should hike
-    "cpi_yoy": 0.5,            # Higher inflation → more likely to hike
-    "unemployment": -0.6,      # Low unemployment → can afford to hike
-    "spread_10y2y": 0.3,       # Steep curve → economy running hot
-    "nfci": 0.3,               # Loose financial conditions → hikes more likely
+    "spread_2y_ff": 2.5,       # 2Y yield above Fed funds predicts a hike
+    "taylor_gap": 1.5,         # Taylor rule rate above actual points to a hike
+    "cpi_yoy": 0.5,            # Higher inflation makes a hike more likely
+    "unemployment": -0.6,      # Low unemployment leaves room to hike
+    "spread_10y2y": 0.3,       # A steep curve signals a hot economy
+    "nfci": 0.3,               # Loose financial conditions make a hike more likely
     "core_pce_yoy": 0.4,       # Core PCE (Fed's preferred inflation measure)
 }
 _DEFAULT_HIKE_INTERCEPT = -1.4
@@ -111,14 +111,14 @@ def estimate_fed_probability(
             # Fallback: estimate from 10Y TIPS yield (FRED: DFII10)
             r_star_val, _ = get_latest_value("DFII10")
         if r_star_val is None:
-            # Last resort: use 10Y nominal minus breakeven inflation
+            # Last resort: 10Y nominal yield minus CPI inflation
             nom_10y, _ = get_latest_value("GS10")
             if nom_10y is not None:
                 r_star_val = nom_10y - cpi_yoy
             else:
-                r_star_val = 2.5  # absolute last resort
+                r_star_val = 2.5  # fixed fallback
 
-        # Fetch CBO NAIRU from FRED instead of hardcoding
+        # CBO natural rate of unemployment, FRED series NROU
         nairu, _ = get_latest_value("NROU")
         if nairu is None:
             nairu = 4.5  # fallback if FRED series unavailable
@@ -135,12 +135,12 @@ def estimate_fed_probability(
     if spread_10y2y is not None:
         features["spread_10y2y"] = spread_10y2y
 
-    # National Financial Conditions Index — financial stress indicator
+    # National Financial Conditions Index, a financial stress measure
     nfci, _ = get_latest_value("NFCI")
     if nfci is not None:
         features["nfci"] = nfci
 
-    # Core PCE — the Fed's preferred inflation measure
+    # Core PCE, the Fed's preferred inflation measure
     core_pce_yoy = get_yoy_change("PCEPILFE")
     if core_pce_yoy is not None:
         features["core_pce_yoy"] = core_pce_yoy

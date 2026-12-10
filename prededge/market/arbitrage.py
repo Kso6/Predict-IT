@@ -1,13 +1,12 @@
-"""Cross-platform arbitrage detection with real fee modeling.
+"""Cross-platform arbitrage detection, net of fees.
 
-Fee structures:
-- Kalshi: 7% fee on PROFIT (not on cost). If you buy YES at price Y and
-  win, your gross payout is $1.00, profit is (1.0 - Y), and fee is
-  0.07 * (1.0 - Y). Net payout = 1.0 - 0.07 * (1.0 - Y).
-  Similarly for NO at price N: net payout = 1.0 - 0.07 * (1.0 - N).
-  If you lose, you lose your cost with no additional fee.
-- Polymarket: ~1.5% taker fee on notional (the price you pay).
-  Buying at price P costs P * 1.015.
+Fee model:
+- Kalshi charges 7% of profit, not of cost. A YES contract bought at Y
+  pays $1.00 if it wins, so profit is 1.0 - Y, the fee is
+  0.07 * (1.0 - Y) and the net payout is 1.0 - 0.07 * (1.0 - Y). NO works
+  the same way. A losing contract costs nothing beyond its price.
+- Polymarket charges a 1.5% taker fee on the price paid. Buying at P
+  costs P * 1.015.
 """
 
 from __future__ import annotations
@@ -40,11 +39,11 @@ class ArbOpportunity:
     @property
     def description(self) -> str:
         return (
-            f"Buy YES on {self.buy_yes_platform} (${self.buy_yes_price:.4f}) + "
-            f"Buy NO on {self.buy_no_platform} (${self.buy_no_price:.4f}) | "
-            f"Fees: Kalshi ${self.kalshi_fee:.4f}, Poly ${self.poly_fee:.4f} | "
-            f"Cost ${self.total_cost:.4f} → Net payout ${self.net_payout:.4f} → "
-            f"${self.guaranteed_profit:.4f} profit ({self.profit_pct:.2f}%)"
+            f"Buy YES on {self.buy_yes_platform} at ${self.buy_yes_price:.4f} and "
+            f"NO on {self.buy_no_platform} at ${self.buy_no_price:.4f}. "
+            f"Fees: Kalshi ${self.kalshi_fee:.4f}, Polymarket ${self.poly_fee:.4f}. "
+            f"Cost ${self.total_cost:.4f}, net payout ${self.net_payout:.4f}, "
+            f"profit ${self.guaranteed_profit:.4f} ({self.profit_pct:.2f}%)"
         )
 
 
@@ -71,11 +70,11 @@ def _poly_fee(buy_price: float) -> float:
 
 
 def detect_arbitrage(event: MatchedEvent) -> ArbOpportunity | None:
-    """Check if a cross-platform arbitrage exists for a matched event.
+    """Return the better of the two cross-platform trades, or None.
 
-    Evaluates two strategies for each matched event, properly accounting
-    for Kalshi's 7% profit fee and Polymarket's 1.5% taker fee.
-    Only returns an opportunity if guaranteed_profit > 0 after ALL fees.
+    Prices YES on Kalshi with NO on Polymarket, and YES on Polymarket with
+    NO on Kalshi, after Kalshi's 7% profit fee and Polymarket's 1.5% taker
+    fee. Returns None unless guaranteed_profit is above 0 after fees.
     """
     if not event.has_both:
         return None
@@ -87,21 +86,15 @@ def detect_arbitrage(event: MatchedEvent) -> ArbOpportunity | None:
     best_arb: ArbOpportunity | None = None
     best_profit = 0.0
 
-    # Strategy 1: Buy YES on Kalshi + Buy NO on Polymarket
-    # If YES wins: Kalshi pays out 1.0 - 0.07*(1.0 - k.yes_price)
-    # Poly NO position is worthless, cost was sunk.
-    # If NO wins: Poly pays out $1.00 (no fee on payout for Poly, fee was on entry).
-    # Kalshi YES is worthless.
-    # In both cases one side wins and one loses. The guaranteed payout is
-    # the minimum of the two net payouts (since we don't know which wins).
-    # But for an arb, we pay for BOTH positions and exactly one wins.
-    # Net payout = min(kalshi_win_payout, poly_win_payout) where poly_win_payout = 1.0
-    # (Polymarket pays $1.00 on win, fee was already charged on entry).
-    kalshi_yes_cost = k.yes_price  # Kalshi charges no entry fee, fee is on profit
+    # Strategy 1: buy YES on Kalshi and NO on Polymarket.
+    # Exactly one leg wins. If YES wins, Kalshi pays 1.0 minus its profit
+    # fee. If NO wins, Polymarket pays $1.00, because its fee was charged at
+    # entry. The guaranteed payout is the smaller of the two.
+    kalshi_yes_cost = k.yes_price  # Kalshi charges no entry fee
     poly_no_cost = _poly_cost(p.no_price)
     total_cost_1 = kalshi_yes_cost + poly_no_cost
     kalshi_win_payout_1 = _kalshi_net_payout(k.yes_price)  # if YES wins
-    poly_win_payout_1 = 1.0  # if NO wins (Poly pays $1, fee was on entry)
+    poly_win_payout_1 = 1.0  # if NO wins. Polymarket's fee was paid at entry.
     net_payout_1 = min(kalshi_win_payout_1, poly_win_payout_1)
     profit_1 = net_payout_1 - total_cost_1
     k_fee_1 = _kalshi_fee(k.yes_price)
@@ -123,7 +116,7 @@ def detect_arbitrage(event: MatchedEvent) -> ArbOpportunity | None:
             profit_pct=(profit_1 / total_cost_1) * 100 if total_cost_1 > 0 else 0,
         )
 
-    # Strategy 2: Buy YES on Polymarket + Buy NO on Kalshi
+    # Strategy 2: buy YES on Polymarket and NO on Kalshi.
     poly_yes_cost = _poly_cost(p.yes_price)
     kalshi_no_cost = k.no_price
     total_cost_2 = poly_yes_cost + kalshi_no_cost

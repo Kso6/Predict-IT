@@ -30,20 +30,20 @@ logger = logging.getLogger(__name__)
 
 
 class _ResultsContainer(ScrollableContainer):
-    """Scroll container that never steals focus from the query input.
+    """Scroll container that cannot take focus from the query input.
 
-    Without this, ScrollableContainer captures the space key for page-down,
-    making it impossible to type spaces in the query input.
+    A focusable ScrollableContainer takes the space key for page-down, and
+    the query input then can't receive spaces.
     """
 
     can_focus = False
 
 
 class PredEdgeApp(App):
-    """PredEdge — Prediction Market Decision Support Terminal."""
+    """Textual app for PredEdge."""
 
     TITLE = "PredEdge"
-    SUB_TITLE = "Prediction Market Decision Support"
+    SUB_TITLE = "Decision support for Kalshi and Polymarket"
 
     CSS = """
     Screen {
@@ -152,7 +152,7 @@ class PredEdgeApp(App):
     ]
 
     def on_key(self, event: Key) -> None:
-        """Force space into the Input — Textual's Screen captures it for scrolling."""
+        """Insert spaces into the query input. Textual's Screen takes the space key for scrolling."""
         if event.key == "space":
             input_widget = self.query_one("#query-input", Input)
             input_widget.insert_text_at_cursor(" ")
@@ -178,24 +178,24 @@ class PredEdgeApp(App):
         yield _ResultsContainer(
             Static(
                 "\n"
-                "  [bold #00d4ff]\u2588\u2588\u2588 PredEdge[/bold #00d4ff] [#888888]\u2014 Prediction Market Decision Support Terminal[/#888888]\n"
+                "  [bold #00d4ff]\u2588\u2588\u2588 PredEdge[/bold #00d4ff] [#888888]Decision support for Kalshi and Polymarket[/#888888]\n"
                 "\n"
-                "  [#cccccc]Enter an event query below to analyze edge opportunities.[/#cccccc]\n"
+                "  [#cccccc]Type an event query below and press Enter.[/#cccccc]\n"
                 "\n"
                 "  [#ffaa00]Examples:[/#ffaa00]\n"
-                '  [#888888]\u2502[/#888888] [#ffffff]Fed rate cut June[/#ffffff]         [#555555]\u2500 macro/rates analysis[/#555555]\n'
-                '  [#888888]\u2502[/#888888] [#ffffff]CPI above 3%[/#ffffff]              [#555555]\u2500 inflation model[/#555555]\n'
-                '  [#888888]\u2502[/#888888] [#ffffff]unemployment above 4.5[/#ffffff]    [#555555]\u2500 labor model[/#555555]\n'
-                '  [#888888]\u2502[/#888888] [#ffffff]bitcoin 100k[/#ffffff]              [#555555]\u2500 equities/crypto[/#555555]\n'
-                '  [#888888]\u2502[/#888888] [#ffffff]S&P 6000 December[/#ffffff]         [#555555]\u2500 index level[/#555555]\n'
+                '  [#888888]\u2502[/#888888] [#ffffff]Fed rate cut June[/#ffffff]         [#555555]Fed rates model[/#555555]\n'
+                '  [#888888]\u2502[/#888888] [#ffffff]CPI above 3%[/#ffffff]              [#555555]inflation model[/#555555]\n'
+                '  [#888888]\u2502[/#888888] [#ffffff]unemployment above 4.5[/#ffffff]    [#555555]labor model[/#555555]\n'
+                '  [#888888]\u2502[/#888888] [#ffffff]bitcoin 100k[/#ffffff]              [#555555]equities model, bitcoin[/#555555]\n'
+                '  [#888888]\u2502[/#888888] [#ffffff]S&P 6000 December[/#ffffff]         [#555555]equities model, S&P 500[/#555555]\n'
                 "\n"
                 "  [#555555]Ctrl+R: Refresh  \u2502  Ctrl+Q: Quit  \u2502  Esc: Clear[/#555555]\n",
                 id="welcome-message",
             ),
             id="main-container",
         )
-        yield Static("\u25cf Ready \u2014 enter a query to begin", id="status-bar")
-        yield Input(placeholder="Enter event query (e.g. 'Fed rate cut June')...", id="query-input")
+        yield Static("\u25cf Ready. Type a query and press Enter.", id="status-bar")
+        yield Input(placeholder="Event query, for example 'Fed rate cut June'", id="query-input")
         yield Footer()
 
     async def on_mount(self) -> None:
@@ -223,7 +223,7 @@ class PredEdgeApp(App):
         await self._run_query(query)
 
     async def _run_query(self, query: str) -> None:
-        """Full analysis pipeline for a query."""
+        """Run the full analysis for a query and show the results."""
         self._last_query = query
         container = self.query_one("#main-container", _ResultsContainer)
 
@@ -310,16 +310,16 @@ class PredEdgeApp(App):
             )
             await prices_row.mount(poly_card)
 
-        # For generic category, run sentiment FIRST so we can feed it into the model
-        # For specialized categories, the econometric model runs independently
+        # Sentiment runs first because the generic model takes the sentiment
+        # score as an input. The specialized templates ignore it.
         self._set_status("\u25b6 Analyzing sentiment via LLM...")
         sentiment, headlines = await self._run_sentiment(query, event.title)
 
         # Run econometric model
         self._set_status("\u25b6 Running econometric model...")
         if category in ("generic", "tech_layoffs", "geopolitics", "elections"):
-            # Use market price as prior (not a meaningless 50%)
-            # and sentiment to adjust — this avoids false "BUY NO" signals
+            # Use the market price as the prior instead of 50%. A 50% prior
+            # showed a false "BUY NO" edge on any market priced above 50%.
             market_price = 0.5
             if event.kalshi:
                 market_price = event.kalshi.yes_price
@@ -445,8 +445,8 @@ class PredEdgeApp(App):
             from prededge.sentiment.scraper import scrape_headlines
             from prededge.sentiment.scorer import score_sentiment
 
-            # Scrape headlines using event title (not user query) so
-            # sentiment matches the actual market, not the search terms
+            # Search headlines by the market title, not the user's query, so
+            # the headlines are about the matched market.
             headlines = await scrape_headlines(event_title)
             result = await score_sentiment(headlines, event_title)
             return result, headlines
@@ -461,7 +461,7 @@ class PredEdgeApp(App):
             ), []
 
     async def _watch_loop(self, query: str) -> None:
-        """Refresh prices periodically in watch mode."""
+        """Re-run the query every config.watch_interval seconds."""
         while True:
             await asyncio.sleep(config.watch_interval)
             self._set_status(f"\u25b6 Refreshing: {query}")
@@ -472,7 +472,7 @@ class PredEdgeApp(App):
                 self._set_status(f"\u2716 Refresh error: {e}")
 
     async def _run_scan(self) -> None:
-        """Scan all active markets for arbitrage opportunities."""
+        """Search 8 preset topics for cross-platform arbitrage."""
         container = self.query_one("#main-container", _ResultsContainer)
 
         # Clear
@@ -523,10 +523,10 @@ class PredEdgeApp(App):
                 await panel.mount(Label(f"[#00ff88]{arb.description}[/#00ff88]"))
         else:
             await container.mount(
-                Label("[bold #ffaa00]\u26a0 No arbitrage opportunities found above threshold.[/bold #ffaa00]")
+                Label("[bold #ffaa00]\u26a0 No arbitrage found after fees.[/bold #ffaa00]")
             )
 
-        self._set_status(f"\u2714 Scan complete \u2014 {len(all_arbs)} opportunities found")
+        self._set_status(f"\u2714 Scan complete. {len(all_arbs)} opportunities found.")
 
     def _set_status(self, text: str) -> None:
         try:
@@ -548,11 +548,11 @@ class PredEdgeApp(App):
         await container.mount(
             Static(
                 "\n"
-                "  [bold #00d4ff]\u2588\u2588\u2588 PredEdge[/bold #00d4ff] [#888888]\u2014 Prediction Market Decision Support Terminal[/#888888]\n"
+                "  [bold #00d4ff]\u2588\u2588\u2588 PredEdge[/bold #00d4ff] [#888888]Decision support for Kalshi and Polymarket[/#888888]\n"
                 "\n"
-                "  [#cccccc]Enter an event query below to analyze edge opportunities.[/#cccccc]\n",
+                "  [#cccccc]Type an event query below and press Enter.[/#cccccc]\n",
                 id="welcome-message",
             )
         )
-        self._set_status("\u25cf Ready \u2014 enter a query to begin")
+        self._set_status("\u25cf Ready. Type a query and press Enter.")
         self.query_one("#query-input", Input).focus()

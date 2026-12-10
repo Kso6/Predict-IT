@@ -1,4 +1,4 @@
-"""Custom Textual widgets — price cards, edge meters, arb alerts."""
+"""Textual widgets for the dashboard panels."""
 
 from __future__ import annotations
 
@@ -133,7 +133,7 @@ class ModelCard(Static):
 
 
 class EdgeMeter(Static):
-    """Visual edge indicator with bar chart."""
+    """Edge for one platform, in cents, with a bar."""
 
     DEFAULT_CSS = """
     EdgeMeter {
@@ -305,7 +305,7 @@ class SentimentPanel(Static):
             )
 
         if self.rationale:
-            yield Label(f'  \u201c{self.rationale}\u201d', classes="rationale")
+            yield Label(f'  "{self.rationale}"', classes="rationale")
 
     @staticmethod
     def _score_bar(score: float) -> str:

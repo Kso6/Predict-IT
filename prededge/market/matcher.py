@@ -57,7 +57,7 @@ def match_markets(
     Args:
         contracts: List of contracts from all platforms.
         threshold: Minimum fuzzy score for cross-platform matching.
-        query: Original user query — used to filter irrelevant results.
+        query: The user's query. Contracts that don't match it are dropped.
         relevance_threshold: Minimum relevance score vs. query to keep.
     """
     # Filter out contracts that are irrelevant to the user's query
@@ -132,8 +132,8 @@ def match_markets(
                 1 for w in q_words
                 if len(w) >= 3 and w not in _COMMON_WORDS and w in t_words
             )
-            # Boost score for each distinctive word match; markets with
-            # 2+ distinctive hits rank much higher than single-token flukes.
+            # +25 per distinctive word, so a title with 2 distinctive words
+            # outranks a title that shares only 1.
             return fuzzy + distinctive * 25
 
         matched_events.sort(
@@ -163,22 +163,22 @@ def _filter_relevant(
     query: str,
     threshold: float = 50.0,
 ) -> list[MarketContract]:
-    """Filter contracts to only those relevant to the user's query.
+    """Keep only the contracts that match the user's query.
 
-    A contract is kept when ANY of these conditions is met:
-      1. fuzzy_score >= 50 AND at least 1 distinctive word matches as an
-         exact word in the title (prevents fuzzy-only false positives)
-      2. word_overlap >= 2 (at least 2 query words appear as exact words
-         in the title)
-      3. A distinctive word match — a query word that is 3+ chars AND is
-         NOT a common English word appears as an exact word in the title.
+    A contract is kept if any of these holds:
+      1. fuzzy_score >= threshold and at least 1 distinctive query word
+         appears in the title.
+      2. At least 2 non-common query words appear in the title.
+      3. At least 1 distinctive query word appears in the title. A
+         distinctive word has 3 or more characters and is not in
+         _COMMON_WORDS.
 
-    Word matching uses exact word boundaries — "fed" matches "fed" but NOT
-    "fallen" or "federal" (use the full word for those).
+    Words match whole words only. "fed" matches "fed" but not "fallen" or
+    "federal".
 
-    This prevents returning completely unrelated markets (e.g., Spotify price
-    increase when the user searched for "RBA increase rates in march", or
-    CS:GO esports markets when searching for "fed rate cut june").
+    Without this filter, "RBA increase rates in march" returned a Spotify
+    price increase market, and "fed rate cut june" returned CS:GO esports
+    markets.
     """
     query_lower = query.lower()
     query_words = set(query_lower.split())
@@ -195,16 +195,16 @@ def _filter_relevant(
             if len(w) >= 3 and w not in _COMMON_WORDS and w in title_words
         )
 
-        # Condition 1: fuzzy similarity — but ONLY if at least 1 distinctive
-        # word actually appears as a whole word in the title.  This prevents
-        # high fuzzy scores from letting through completely unrelated markets.
+        # Condition 1: fuzzy similarity, but only with at least 1 distinctive
+        # word in the title. A high fuzzy score alone let unrelated markets
+        # through.
         fuzzy_score = fuzz.token_set_ratio(query_lower, title_lower)
         if fuzzy_score >= threshold and distinctive_matches >= 1:
             relevant.append(c)
             continue
 
-        # Condition 2: at least 2 NON-COMMON query words appear as exact words
-        # Excludes "will", "in", "be" etc. which appear in almost every market title
+        # Condition 2: at least 2 non-common query words appear in the title.
+        # Common words like "will" appear in almost every market title.
         word_overlap = sum(
             1 for w in query_words
             if len(w) >= 2 and w not in _COMMON_WORDS and w in title_words
@@ -213,9 +213,8 @@ def _filter_relevant(
             relevant.append(c)
             continue
 
-        # Condition 3: a distinctive (non-common, 3+ char) query word in the
-        # title — must be an exact word, not a substring.
-        # "fed" matches "fed" but NOT "fallen" or "FalleN".
+        # Condition 3: a distinctive query word appears as a whole word in
+        # the title. "fed" matches "fed" but not "fallen".
         if distinctive_matches >= 1:
             relevant.append(c)
             continue
@@ -230,28 +229,27 @@ def _similarity(a: str, b: str) -> float:
 
 
 def _extract_numbers(text: str) -> list[float]:
-    """Extract all numbers (int or float, possibly with % sign) from text."""
-    # Match patterns like 3, 3.5, 3%, 3.5%, -2, etc.
+    """Extract all integers and decimals from text."""
+    # Matches 3, 3.5 and -2. In "3%" it matches the 3.
     matches = re.findall(r'-?\d+\.?\d*', text)
     return [float(m) for m in matches]
 
 
 def _numbers_conflict(title_a: str, title_b: str) -> bool:
-    """Return True if both titles contain numbers that differ significantly.
+    """Return True if a number in title_a has no close match in title_b.
 
-    This catches false matches like 'above 3%' vs 'above 5%' where the
-    fuzzy text similarity is high but the actual event is different.
+    This rejects pairs like 'above 3%' and 'above 5%', which score high on
+    fuzzy similarity but are different events.
     """
     nums_a = _extract_numbers(title_a)
     nums_b = _extract_numbers(title_b)
 
     if not nums_a or not nums_b:
-        # At least one title has no numbers — no conflict detectable
+        # Can't compare when one title has no numbers.
         return False
 
-    # Check if the sorted number lists are significantly different.
-    # Compare pairwise: if any pair differs by more than 20% relative
-    # (or by more than 1.0 absolute for small numbers), it's a conflict.
+    # Each number in title_a needs a number in title_b within 20% of it.
+    # For numbers below 1, the tolerance is 0.2 in absolute terms.
     for na in nums_a:
         found_close = False
         for nb in nums_b:

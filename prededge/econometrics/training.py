@@ -1,8 +1,8 @@
-"""Historical outcome construction and model training pipeline.
+"""Model training for --retrain.
 
-Builds labeled datasets from FRED history for each template category,
-fits proper statsmodels Probit/Logit/OLS models, saves coefficients,
-and provides backtesting metrics.
+Builds labeled datasets from FRED history for each template, fits
+statsmodels Logit, Probit and OLS models, runs walk-forward backtests and
+saves the coefficients as JSON.
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ def build_cpi_threshold_outcomes(
         return pd.Series(dtype=float)
     cpi = df["cpi"]
     cpi_yoy = cpi.pct_change(periods=12) * 100
-    # Shift forward: did CPI YoY exceed threshold in the NEXT period?
+    # Label: did CPI year over year exceed the threshold the next period?
     outcome = (cpi_yoy.shift(-1) > threshold).astype(float)
     return outcome.dropna()
 
@@ -565,7 +565,7 @@ def train_all_models() -> dict:
             X = build_gdp_features(df)
             # For OLS: predict GDP growth directly
             if "gdp" in df.columns:
-                y = df["gdp"].pct_change(periods=4) * 100  # QoQ annualized approx
+                y = df["gdp"].pct_change(periods=4) * 100  # 4-period percent change
                 y = y.dropna()
                 fit = fit_ols(X, y)
                 if "error" not in fit:

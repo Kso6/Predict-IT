@@ -1,4 +1,4 @@
-"""Configuration — API keys, FRED series mappings, model parameters."""
+"""Configuration: API keys, FRED series IDs and category keywords."""
 
 from __future__ import annotations
 

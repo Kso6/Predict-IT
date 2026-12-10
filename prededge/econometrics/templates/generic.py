@@ -1,8 +1,7 @@
-"""Generic fallback model — 4-layer estimation pipeline.
+"""Generic model for events outside the specialized templates.
 
-For any event category not covered by specialized templates.
-Implements a 4-layer pipeline: Market Prior -> Macro Regime -> LLM Forecast
--> Bayesian Synthesis.
+Starts from the market price, adds a macro regime signal and an LLM
+forecast, then combines them in log-odds.
 """
 
 from __future__ import annotations
@@ -26,10 +25,10 @@ async def estimate_generic_probability(
     """Estimate probability using a 4-layer pipeline.
 
     Layers:
-        1. Market Prior — use market_prices if provided
-        2. Macro Regime — adjust prior by macro environment signal
-        3. LLM Forecast — structured probability forecast via LLM
-        4. Bayesian Synthesis — combine layers via weighted log-odds
+        1. Start from base_rate, the market's YES price.
+        2. Get a directional signal from the macro regime.
+        3. Get an LLM forecast.
+        4. Combine the layers in log-odds.
 
     Args:
         base_rate: Market-derived base rate probability [0, 1].
@@ -159,8 +158,7 @@ def _synthesize(
         (probability, confidence_interval, model_type)
     """
     if llm_probability is not None and is_market_based:
-        # Full synthesis: weighted average of log-odds
-        # Market prior weight=0.3, LLM forecast weight=0.7
+        # Weighted average in log-odds: 0.3 market prior, 0.7 LLM forecast.
         market_lo = _to_log_odds(market_prior)
         llm_lo = _to_log_odds(llm_probability)
         combined_lo = 0.3 * market_lo + 0.7 * llm_lo
@@ -189,7 +187,7 @@ def _synthesize(
         return probability, ci, model_type
 
     elif macro_signal != 0.0 and is_market_based:
-        # Macro regime available but no LLM — adjust market prior
+        # Macro regime but no LLM forecast. Shift the market prior directly.
         adjusted = market_prior + macro_signal
         # Apply sentiment if available
         if sentiment_score != 0.0:
@@ -202,7 +200,7 @@ def _synthesize(
         return probability, ci, model_type
 
     elif sentiment_score != 0.0 and is_market_based:
-        # Only sentiment available — Bayesian update on market prior
+        # Sentiment only. Bayesian update on the market prior.
         from prededge.econometrics.models import bayesian_update
 
         result = bayesian_update(
@@ -214,7 +212,7 @@ def _synthesize(
         return result.probability, result.confidence_interval, model_type
 
     else:
-        # Nothing available — return market prior with wide CI
+        # No signals. Return the market prior with a wide interval.
         ci = 0.15 if is_market_based else 0.20
         model_type = "market_prior" if is_market_based else "prior_only"
         return market_prior, ci, model_type

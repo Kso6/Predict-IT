@@ -1,11 +1,12 @@
-"""LLM-based probability forecaster using superforecasting techniques.
+"""LLM probability forecast for the generic model.
 
-Implements a structured forecasting system following Halawi et al. (2024)
-methodology: reference-class forecasting, base-rate anchoring, and
-multi-temperature aggregation with extremizing.
+The prompt follows Halawi et al. (2024). It asks the model for a
+reference class, the base rate of that class, and the factors that move
+the probability away from it. PredEdge asks gpt-4o-mini 3 times, at
+temperatures 0.3, 0.5 and 0.7, and combines the answers in log-odds.
 
-Uses OpenAI GPT-4o-mini for cost efficiency (~$0.01 per forecast across
-3 calls). Falls back gracefully when API keys are unavailable.
+A forecast costs about $0.01 for the 3 calls. Without an OpenAI key,
+forecast_probability returns None.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ _TEMPERATURES = [0.3, 0.5, 0.7]
 # d > 1 pushes probabilities away from 0.5 (typical range 1.5-2.5)
 _EXTREMIZE_D = 1.8
 
-# Hard clamps — superforecasters never say 0 or 1
+# Forecasts are clamped to this range and never reach 0 or 1.
 _PROB_MIN = 0.02
 _PROB_MAX = 0.98
 
@@ -53,8 +54,8 @@ async def forecast_probability(
 ) -> ForecastResult | None:
     """Generate a probability forecast for a prediction market event.
 
-    Runs 3 LLM calls at different temperatures and aggregates via
-    trimmed mean of log-odds with extremizing.
+    Runs 3 LLM calls at temperatures 0.3, 0.5 and 0.7, combines them with
+    a trimmed mean of log-odds, then extremizes the result.
 
     Args:
         event_description: Full description of the event to forecast.
@@ -66,7 +67,7 @@ async def forecast_probability(
         ForecastResult or None if all API calls fail.
     """
     if not config.openai_api_key:
-        logger.warning("No OpenAI API key configured — cannot run LLM forecaster")
+        logger.warning("No OpenAI API key configured. Skipping the LLM forecaster")
         return None
 
     prompt = _build_prompt(event_description, macro_regime, headlines, market_prices)

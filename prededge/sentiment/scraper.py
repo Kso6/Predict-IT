@@ -24,9 +24,10 @@ class Headline:
 
 
 async def scrape_headlines(query: str, max_results: int = 20) -> list[Headline]:
-    """Scrape recent news headlines about an event query.
+    """Fetch recent news headlines for a query.
 
-    Uses Google News RSS feed as primary source.
+    Reads the Google News RSS feed, and the Bing News RSS feed if Google
+    returns nothing.
     """
     headlines: list[Headline] = []
 
@@ -37,7 +38,7 @@ async def scrape_headlines(query: str, max_results: int = 20) -> list[Headline]:
     except Exception as e:
         logger.warning("Google News RSS scrape failed: %s", e)
 
-    # If RSS fails, try Bing News
+    # If Google returned nothing, try Bing News
     if not headlines:
         try:
             bing_headlines = await _scrape_bing_news(query, max_results)
@@ -80,7 +81,7 @@ async def _scrape_google_news_rss(query: str, max_results: int) -> list[Headline
 
 
 async def _scrape_bing_news(query: str, max_results: int) -> list[Headline]:
-    """Fallback: scrape Bing News search results."""
+    """Fetch the Bing News RSS feed. Used when Google News returns nothing."""
     encoded_query = query.replace(" ", "+")
     url = f"https://www.bing.com/news/search?q={encoded_query}&format=rss"
 
